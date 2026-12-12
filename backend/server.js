@@ -1,4 +1,6 @@
 import "./src/env.js"
+import { assertConfig, reportDatabase } from "./src/startup.js"
+assertConfig() // exit early with a readable message; must run before anything touches the database
 import express from "express"
 import {createServer} from "http"
 import { Server } from "socket.io"
@@ -286,4 +288,18 @@ app.get('*', (req, res) => {
 });
 
 const PORT = process.env.PORT || 3000;
-httpServer.listen(PORT,()=> console.log(`Server is running on port ${PORT}`))
+// Last-resort handler: every 500 is logged with its real cause (never secrets), then answered generically.
+app.use((error, req, res, next) => {
+    if (!((error.status ?? error.statusCode) >= 400 && (error.status ?? error.statusCode) < 500)) console.error(`500 ${req.method} ${req.path}: ${describeError(error)}`)
+    if (res.headersSent) return next(error)
+    // Client mistakes (for example malformed JSON) keep their own 4xx status.
+    const status = error.status ?? error.statusCode
+    if (status >= 400 && status < 500) return res.status(status).json({ message: "Invalid request." })
+    res.status(500).json({ message: "Something went wrong on the server." })
+})
+process.on("unhandledRejection", (reason) => console.error("unhandled rejection:", describeError(reason)))
+
+httpServer.listen(PORT,()=> {
+    console.log(`Server is running on port ${PORT}`)
+    reportDatabase()
+})
