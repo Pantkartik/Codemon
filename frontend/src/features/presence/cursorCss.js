@@ -13,18 +13,24 @@ export function cssString(value, max = 24) {
     .replace(/[\\"]/g, "\\$&");
 }
 
+export const isSelf = (name, selfName) =>
+  Boolean(selfName) && String(name).trim().toLowerCase() === String(selfName).trim().toLowerCase();
+
 const STATES = new Set(["typing", "moving", "idle"]);
 
 /**
- * CSS for every remote caret and selection. Name comes from awareness (stamped by
+ * CSS for every other person's caret and selection. Name comes from awareness (stamped by
  * the server from the access token); colour is derived locally from that name and
  * never read from the wire, so a peer cannot inject CSS or pick a misleading hue.
  * Awareness `activity` ("typing" | "moving" | "idle") selects the label's state.
  */
-export function remoteCursorCss(states, selfId) {
+export function remoteCursorCss(states, selfId, selfName = "") {
   const rules = [];
   states.forEach((state, clientId) => {
     if (clientId === selfId || !state?.user?.name) return;
+    // Never label a caret with the viewer's own name: the same account in another
+    // tab, or a stale state left by this client's previous connection, is still "me".
+    if (isSelf(state.user.name, selfName)) return;
     const id = Number(clientId);
     if (!Number.isSafeInteger(id)) return;
     const name = cssString(state.user.name);
