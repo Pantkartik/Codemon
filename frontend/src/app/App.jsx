@@ -8,100 +8,16 @@ import { SocketIOProvider } from "y-socket.io";
 import { io } from "socket.io-client";
 import OrgsView from "../features/orgs/OrgsView";
 import AuthScreen from "../features/auth/AuthScreen";
-import { Banner, Button, Dialog, EmptyState, Field, Icon, Skeleton, ThemeToggle, Toasts, toast, useConfirm, useTheme } from "../ui";
+import { Banner, Button, Dialog, EmptyState, ErrorBoundary, Field, Icon, Skeleton, ThemeToggle, Toasts, toast, useConfirm, useTheme } from "../ui";
+import Explorer from "../features/explorer/Explorer";
+import { buildTree } from "../features/explorer/treeModel";
+import { countFilesUnder, createFile, createFolder, deleteEntry, kindOf, makeContext, remapPath, renameEntry } from "../features/explorer/fileOps";
+import { languageFor } from "../features/explorer/paths";
 import PresenceBar from "../features/presence/PresenceBar";
 import { useRemoteCursorStyles } from "../features/presence/useRemoteCursorStyles";
 import { createActivityTracker } from "../features/presence/activity";
 
 const INVITE_PATH = /^\/join\/([\w-]{20,128})$/;
-
-// --- Helper for Folder Tree Parsing ---
-const buildFileTree = (paths) => {
-  const root = { name: "root", type: "folder", path: "", children: {} };
-  paths.forEach(filePath => {
-    const parts = filePath.split('/');
-    let current = root;
-    parts.forEach((part, index) => {
-      if (index === parts.length - 1) {
-        current.children[part] = { name: part, type: "file", path: filePath };
-      } else {
-        if (!current.children[part]) {
-          current.children[part] = { name: part, type: "folder", path: parts.slice(0, index + 1).join('/'), children: {} };
-        }
-        current = current.children[part];
-      }
-    });
-  });
-  return root;
-};
-
-// --- Recursive Folder Tree Component ---
-const FileTreeNode = ({ node, level, activeFile, setActiveFile, collapsedFolders, toggleFolder, onCreateNode, onDeleteNode, creatingInPath, setCreatingInPath, handleCreateSubmit }) => {
-  const paddingLeft = level * 12 + 8 + "px";
-
-  if (node.type === "file") {
-    return (
-      <div className="tree-item">
-        <div
-          role="button"
-          tabIndex={0}
-          aria-current={activeFile === node.path}
-          onClick={() => setActiveFile(node.path)}
-          onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setActiveFile(node.path); } }}
-          className="tree-row file"
-          style={{ paddingLeft }}
-        >
-          <Icon name="file" />
-          <span className="truncate" style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{node.name}</span>
-          <span className="tree-actions" onClick={e => e.stopPropagation()}>
-            <button onClick={() => onDeleteNode(node.path, false)} className="explorer-btn danger" title="Delete file" aria-label={`Delete ${node.name}`}><Icon name="trash" /></button>
-          </span>
-        </div>
-      </div>
-    );
-  }
-
-  const isCollapsed = collapsedFolders[node.path];
-  const isCreatingHere = creatingInPath === node.path;
-
-  return (
-    <div className="tree-item">
-      <div
-        role="button"
-        tabIndex={0}
-        aria-expanded={!isCollapsed}
-        className="tree-row folder"
-        style={{ paddingLeft }}
-        onClick={() => toggleFolder(node.path)}
-        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleFolder(node.path); } }}
-      >
-        <Icon name="chevron" className="tree-chevron" data-collapsed={Boolean(isCollapsed)} />
-        <Icon name="folder" />
-        <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{node.name}</span>
-        <span className="tree-actions" onClick={e => e.stopPropagation()}>
-          <button onClick={() => onCreateNode(node.path)} className="explorer-btn" title="New file" aria-label={`New file in ${node.name}`}><Icon name="plus" /></button>
-          <button onClick={() => onDeleteNode(node.path, true)} className="explorer-btn danger" title="Delete folder" aria-label={`Delete folder ${node.name}`}><Icon name="trash" /></button>
-        </span>
-      </div>
-
-      {!isCollapsed && (
-        <>
-          {isCreatingHere && (
-            <div style={{ paddingLeft: ((level + 1) * 12 + 8) + "px" }} className="tree-input">
-              <form onSubmit={handleCreateSubmit}>
-                <input type="text" id="inline-create-input" aria-label="New file name" placeholder="filename.js" className="ui-input font-mono" style={{ minHeight: 30, fontSize: "var(--text-xs)" }} autoFocus onBlur={() => setCreatingInPath(null)} />
-              </form>
-            </div>
-          )}
-          {Object.values(node.children).map(child => (
-            <FileTreeNode key={child.name} node={child} level={level + 1} activeFile={activeFile} setActiveFile={setActiveFile} collapsedFolders={collapsedFolders} toggleFolder={toggleFolder} onCreateNode={onCreateNode} onDeleteNode={onDeleteNode} creatingInPath={creatingInPath} setCreatingInPath={setCreatingInPath} handleCreateSubmit={handleCreateSubmit} />
-          ))}
-        </>
-      )}
-    </div>
-  );
-};
-
 
 function App() {
   const [view, setView] = useState('onboarding'); 
@@ -159,9 +75,8 @@ function App() {
   
   // IDE State
   const [filesList, setFilesList] = useState([]);
-  const [activeFile, setActiveFile] = useState("main.js");
-  const [collapsedFolders, setCollapsedFolders] = useState({});
-  const [creatingInPath, setCreatingInPath] = useState(null); // path string (e.g. "src" or "" for root)
+  const [foldersList, setFoldersList] = useState([]);
+  const [activeFile, setActiveFile] = useState(null);
   const [showHistory, setShowHistory] = useState(false);
   const [fileHistory, setFileHistory] = useState([]);
   
@@ -187,8 +102,13 @@ function App() {
   const activeLineDecorationRef = useRef([]);
   const typingTimerRef = useRef(null);
 
-  const ydoc = useMemo(() => new Y.Doc(), []);
+  // One document per room. A document shared across rooms would carry the previous room's files into the
+  // next one and then sync them to its server.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const ydoc = useMemo(() => new Y.Doc(), [activeRoomId]);
   const yFiles = useMemo(() => ydoc.getMap("files"), [ydoc]);
+  const yFolders = useMemo(() => ydoc.getMap("folders"), [ydoc]);
+  const boundTextRef = useRef(null);
   const yBlame = useMemo(() => ydoc.getMap("blame"), [ydoc]);
   const yHistory = useMemo(() => ydoc.getMap("history"), [ydoc]);
   const [editorInstance, setEditorInstance] = useState(null);
@@ -571,39 +491,63 @@ function App() {
     };
 
     const updateFiles = () => {
-      const keys = Array.from(yFiles.keys());
-      if (keys.length === 0) {
-        ydoc.transact(() => {
-          const defaultText = new Y.Text("// Welcome to codemon IDE\n");
-          yFiles.set("main.js", defaultText);
-        });
-      }
       setFilesList(Array.from(yFiles.keys()).sort());
+      setFoldersList(Array.from(yFolders.keys()));
     };
 
-    const updateHistory = () => {
-      const hist = yHistory.get(activeFile) || [];
-      setFileHistory(hist);
+    // Seed a first file only once the server state has arrived, and only if the room really is empty.
+    // Seeding on every observed change raced with the initial sync and with other clients doing the same.
+    const onSync = (synced) => {
+      if (synced && yFiles.size === 0 && yFolders.size === 0) {
+        ydoc.transact(() => yFiles.set("main.js", new Y.Text("// Welcome to codemon IDE\n")));
+      }
+      updateFiles();
     };
 
     updateUsers();
     provider.awareness.on("change", updateUsers);
     yFiles.observe(updateFiles);
-    yHistory.observe(updateHistory);
-    
-    setTimeout(() => {
-      updateFiles();
-      updateHistory();
-    }, 500);
+    yFolders.observe(updateFiles);
+    provider.on("sync", onSync);
+    updateFiles();
 
     return () => {
+      provider.awareness.off("change", updateUsers);
+      yFiles.unobserve(updateFiles);
+      yFolders.unobserve(updateFiles);
+      provider.off("sync", onSync);
       provider.disconnect();
-      if (bindingRef.current) bindingRef.current.destroy();
+      if (bindingRef.current) { bindingRef.current.destroy(); bindingRef.current = null; }
+      boundTextRef.current = null;
+      setFilesList([]);
+      setFoldersList([]);
     };
-  }, [view, activeRoomId, ydoc, yFiles, yHistory, activeFile, username]);
+    // activeFile is deliberately not a dependency: switching files must never tear down the connection.
+  }, [view, activeRoomId, ydoc, yFiles, yFolders, username]);
+
+  // Per-file history follows the open file without touching the connection.
+  useEffect(() => {
+    if (view !== 'workspace') return;
+    const updateHistory = () => setFileHistory((activeFile && yHistory.get(activeFile)) || []);
+    updateHistory();
+    yHistory.observe(updateHistory);
+    return () => yHistory.unobserve(updateHistory);
+  }, [view, yHistory, activeFile]);
+
+  // Keep a valid file open: pick one when none is open, and move off a file a collaborator deleted or renamed.
+  useEffect(() => {
+    if (filesList.length === 0) { if (activeFile !== null) setActiveFile(null); return; }
+    if (!activeFile || !filesList.includes(activeFile)) setActiveFile(filesList.includes("main.js") ? "main.js" : filesList[0]);
+  }, [filesList, activeFile]);
+
+  // Editor listeners are registered once on mount, so they read the current file, room document and user
+  // through this ref instead of the values captured when the editor first rendered.
+  const live = useRef({});
+  useEffect(() => { live.current = { activeFile, yHistory, yBlame, yFiles, username }; });
 
   const updateActiveLineBlame = (editor, lineNum) => {
-    const blameData = yBlame.get(activeFile) || {};
+    const { activeFile: file, yBlame: blame } = live.current;
+    const blameData = (file && blame?.get(file)) || {};
     const info = blameData[lineNum];
     
     if (info) {
@@ -643,27 +587,32 @@ function App() {
       if (!e.isFlush) {
         activity.typing();
         clearTimeout(typingTimerRef.current);
+        const edited = live.current.activeFile;
+        if (!edited) return;
         typingTimerRef.current = setTimeout(() => {
-          const currentHist = yHistory.get(activeFile) || [];
+          const { yHistory: hist, yFiles: files, username: author } = live.current;
+          if (!files?.has(edited)) return; // deleted or renamed in the meantime
+          const currentHist = hist.get(edited) || [];
           const snapshot = {
-             author: username,
+             author,
              timestamp: Date.now(),
              summary: `Edited ${e.changes.length} block(s)`
           };
-          yHistory.set(activeFile, [snapshot, ...currentHist]);
+          hist.set(edited, [snapshot, ...currentHist]);
         }, 5000);
 
-        const currentBlame = yBlame.get(activeFile) || {};
+        const { yBlame: blame, username: author } = live.current;
+        const currentBlame = blame.get(edited) || {};
         const newBlame = { ...currentBlame };
         
         e.changes.forEach(change => {
            const start = change.range.startLineNumber;
            const end = change.range.startLineNumber + change.text.split('\n').length - 1;
            for (let i = start; i <= end; i++) {
-             newBlame[i] = { author: username, timestamp: Date.now() };
+             newBlame[i] = { author, timestamp: Date.now() };
            }
         });
-        yBlame.set(activeFile, newBlame);
+        blame.set(edited, newBlame);
         
         // Update the active line blame if we just typed
         const pos = editor.getPosition();
@@ -675,12 +624,15 @@ function App() {
   useEffect(() => {
     if (!editorRef.current || !activeFile || !providerRef.current) return;
     
-    let yText = yFiles.get(activeFile);
-    if (!yText) return; 
+    const yText = yFiles.get(activeFile);
+    if (!yText) return;
+    // Structure changes re-run this effect; keep the existing binding (and the caret) when nothing changed.
+    if (boundTextRef.current === yText && bindingRef.current) return;
 
     if (bindingRef.current) {
       bindingRef.current.destroy();
     }
+    boundTextRef.current = yText;
 
     bindingRef.current = new MonacoBinding(
       yText,
@@ -695,51 +647,39 @@ function App() {
   }, [activeFile, filesList, yFiles, yBlame]);
 
   // --- Explorer Actions ---
-  const handleCreateSubmit = (e) => {
-    e.preventDefault();
-    const input = e.target.elements['inline-create-input'].value.trim();
-    if (!input) {
-      setCreatingInPath(null);
-      return;
-    }
-    const newPath = creatingInPath ? `${creatingInPath}/${input}` : input;
-    if (!yFiles.has(newPath)) {
-      yFiles.set(newPath, new Y.Text(""));
-      yHistory.set(newPath, [{ author: username, timestamp: Date.now(), summary: 'Created file' }]);
-      setActiveFile(newPath);
-    }
-    setCreatingInPath(null);
+  // Validation and the shared-document transaction live in fileOps; these wrap them for the UI.
+  const fileCtx = useMemo(() => makeContext(ydoc, username), [ydoc, username]);
+  const tree = useMemo(() => buildTree(filesList, foldersList), [filesList, foldersList]);
+  // Every workspace member can edit; there is no read-only role in a room today (see docs/explorer.md).
+  const canEditFiles = true;
+
+  const handleCreate = (mode, parent, name) => {
+    const result = mode === "folder" ? createFolder(fileCtx, parent, name) : createFile(fileCtx, parent, name);
+    if (result.ok && mode === "file") setActiveFile(result.path);
+    return result;
   };
 
-  const handleDeleteNode = async (path, isFolder) => {
+  const handleRename = (path, name) => {
+    const result = renameEntry(fileCtx, path, name);
+    if (result.ok && result.path !== path) setActiveFile((current) => remapPath(current, path, result.path));
+    return result;
+  };
+
+  const handleDeleteNode = async (path) => {
+    const isFolder = kindOf(fileCtx, path) === "folder";
+    const count = isFolder ? countFilesUnder(fileCtx, path) : 1;
     const ok = await confirm({
       title: isFolder ? `Delete folder ${path}?` : `Delete ${path}?`,
-      description: isFolder ? "Every file inside is deleted for everyone in this room." : "The file is deleted for everyone in this room.",
+      description: isFolder
+        ? `${count === 1 ? "1 file" : `${count} files`} inside will be deleted for everyone in this room.`
+        : "The file is deleted for everyone in this room.",
       confirmLabel: isFolder ? "Delete folder" : "Delete file",
     });
     if (!ok) return;
-    if (isFolder) {
-      const keysToDelete = Array.from(yFiles.keys()).filter(k => k.startsWith(path + '/'));
-      ydoc.transact(() => {
-        keysToDelete.forEach(k => {
-          yFiles.delete(k);
-          yHistory.delete(k);
-          yBlame.delete(k);
-        });
-      });
-      if (activeFile.startsWith(path + '/')) {
-        const remaining = Array.from(yFiles.keys()).sort();
-        setActiveFile(remaining.length > 0 ? remaining[0] : null);
-      }
-    } else {
-      yFiles.delete(path);
-      yHistory.delete(path);
-      yBlame.delete(path);
-      if (activeFile === path) {
-        const remaining = Array.from(yFiles.keys()).sort();
-        setActiveFile(remaining.length > 0 ? remaining[0] : null);
-      }
-    }
+    // Others may have removed it while the dialog was open.
+    const result = deleteEntry(fileCtx, path);
+    if (!result.ok) toast.error(result.error);
+    // The "keep a valid file open" effect picks the next file once the structure update arrives.
   };
 
   const executeSearch = (e) => {
@@ -990,8 +930,6 @@ function App() {
     );
   }
 
-  const treeData = buildFileTree(filesList);
-
   return (
     <div className="ws">
       <header className="ui-appbar">
@@ -1038,36 +976,18 @@ function App() {
 
       <div className="ws-body">
         <aside className="ws-panel ws-side" aria-label="Explorer">
-          <div className="ws-panel-head">
-            <span className="ws-panel-title">Explorer</span>
-            <button onClick={() => setCreatingInPath("")} className="explorer-btn" title="New file in root" aria-label="New file in root"><Icon name="plus" /></button>
-          </div>
-          <div className="tree">
-            {creatingInPath === "" && (
-              <form onSubmit={handleCreateSubmit} className="tree-input">
-                <input type="text" id="inline-create-input" aria-label="New file name" placeholder="filename.js" className="ui-input font-mono" style={{ minHeight: 30, fontSize: "var(--text-xs)" }} autoFocus onBlur={() => setCreatingInPath(null)} />
-              </form>
-            )}
-            {filesList.length === 0 && creatingInPath !== "" && (
-              <EmptyState icon="file" title="No files yet">Add a file to start editing together.</EmptyState>
-            )}
-            {Object.values(treeData.children).map(child => (
-              <FileTreeNode
-                key={child.name}
-                node={child}
-                level={0}
-                activeFile={activeFile}
-                setActiveFile={setActiveFile}
-                collapsedFolders={collapsedFolders}
-                toggleFolder={(path) => setCollapsedFolders(prev => ({...prev, [path]: !prev[path]}))}
-                onCreateNode={setCreatingInPath}
-                onDeleteNode={handleDeleteNode}
-                creatingInPath={creatingInPath}
-                setCreatingInPath={setCreatingInPath}
-                handleCreateSubmit={handleCreateSubmit}
-              />
-            ))}
-          </div>
+          <ErrorBoundary label="The explorer" resetKeys={[activeRoomId, filesList.length, foldersList.length]}>
+            <Explorer
+              roomId={activeRoomId}
+              tree={tree}
+              activeFile={activeFile}
+              canEdit={canEditFiles}
+              onOpenFile={setActiveFile}
+              onCreate={handleCreate}
+              onRename={handleRename}
+              onDelete={handleDeleteNode}
+            />
+          </ErrorBoundary>
           <div style={{ position: "relative", borderTop: "1px solid var(--line)" }}>
             <button
               onClick={() => setShowUsersDropup(!showUsersDropup)}
@@ -1100,8 +1020,8 @@ function App() {
           <div className="ws-editor monaco-editor-frame">
             <Editor
               height="100%"
-              path={activeFile}
-              language={activeFile?.split('.').pop() === 'js' ? 'javascript' : activeFile?.split('.').pop() === 'css' ? 'css' : activeFile?.split('.').pop() === 'html' ? 'html' : 'plaintext'}
+              path={activeFile ?? undefined}
+              language={languageFor(activeFile)}
               theme={theme === "light" ? "vs" : "vs-dark"}
               loading={<div className="ws-loading" role="status">Loading editor</div>}
               onMount={handleEditorMount}
@@ -1110,6 +1030,7 @@ function App() {
                 fontFamily: "'JetBrains Mono', monospace",
                 minimap: { enabled: false },
                 automaticLayout: true,
+                readOnly: !activeFile,
               }}
             />
           </div>
