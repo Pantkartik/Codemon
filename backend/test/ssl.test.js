@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
 import { sslConfig } from "../src/db/pool.js";
 
 const backend = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -31,22 +32,31 @@ test("DATABASE_SSL_CA accepts a relative path (resolved against backend/), absol
     fs.writeFileSync(path.join(backend, rel), PEM);
     fs.writeFileSync(abs, PEM);
     try {
-        // cwd is deliberately not backend/
-        const cwd = process.cwd();
-        process.chdir(os.tmpdir());
-        try {
-            for (const value of [rel, abs, PEM.replace(/\n/g, "\\n")]) {
-                withEnv({ DATABASE_SSL: "", DATABASE_SSL_CA: value }, () => {
-                    const ssl = sslConfig(REMOTE);
-                    assert.equal(ssl.rejectUnauthorized, true);
-                    assert.equal(ssl.ca, PEM);
-                });
-            }
-        } finally { process.chdir(cwd); }
+        for (const value of [rel, abs, PEM.replace(/\n/g, "\\n")]) {
+            // A fresh process that starts in another directory exercises import-time and call-time cwd independence.
+            const code = `import { sslConfig } from ${JSON.stringify(path.join(backend, "src/db/pool.js"))};
+                process.stdout.write(JSON.stringify(sslConfig(${JSON.stringify(REMOTE)})))`;
+            const out = spawnSync(process.execPath, ["--input-type=module", "-e", code], {
+                cwd: os.tmpdir(), encoding: "utf8", env: { PATH: process.env.PATH, DATABASE_SSL_CA: value }
+            });
+            assert.equal(out.status, 0, out.stderr);
+            const ssl = JSON.parse(out.stdout);
+            assert.equal(ssl.rejectUnauthorized, true);
+            assert.equal(ssl.ca, PEM);
+        }
     } finally {
         fs.rmSync(path.join(backend, rel), { force: true });
         fs.rmSync(abs, { force: true });
     }
+});
+
+test("a path that merely mentions BEGIN CERTIFICATE is still treated as a path; a directory reports why", () => {
+    withEnv({ DATABASE_SSL: "", DATABASE_SSL_CA: "certs/BEGIN CERTIFICATE_backup.crt" }, () => {
+        assert.throws(() => sslConfig(REMOTE), /file not found: .*BEGIN CERTIFICATE_backup\.crt/);
+    });
+    withEnv({ DATABASE_SSL: "", DATABASE_SSL_CA: os.tmpdir() }, () => {
+        assert.throws(() => sslConfig(REMOTE), /cannot read file \(EISDIR/);
+    });
 });
 
 test("a missing CA file fails with the resolved path", () => {
