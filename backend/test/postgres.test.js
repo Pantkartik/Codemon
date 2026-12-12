@@ -77,15 +77,18 @@ test("auth store: unique constraints, hashed refresh tokens, otp lifecycle", { s
     await assert.rejects(store.createUser({ username: `u_${tag}`, email: `other${tag}@test.local`, passwordHash: "h" }), { code: "23505" });
     await assert.rejects(store.createUser({ username: `v_${tag}`, email: `${tag}@test.local`, passwordHash: "h" }), { code: "23505" });
 
-    await store.createSession({ userId: user.id, refreshToken: "raw-token", expiresAt: new Date(Date.now() + 60_000), userAgent: null, ipAddress: null });
+    const rawToken = `raw-${tag}`;
+    const future = new Date(Date.now() + 60_000);
+    const sessionId = await store.createSession({ userId: user.id, refreshToken: rawToken, expiresAt: future, absoluteExpiresAt: future, userAgent: null, ipAddress: null });
     const { getPool } = await import("../src/db/pool.js");
     const stored = await getPool().query("select refresh_token_hash from sessions where user_id = $1", [user.id]);
-    assert.notEqual(stored.rows[0].refresh_token_hash, "raw-token");
-    assert.ok(await store.findActiveSession("raw-token", user.id));
-    await store.deleteSession("raw-token");
-    assert.equal(await store.findActiveSession("raw-token", user.id), null);
+    assert.notEqual(stored.rows[0].refresh_token_hash, rawToken);
+    assert.equal((await store.findSessionByRefreshToken(rawToken)).id, sessionId);
+    assert.ok(await store.isSessionActive(sessionId));
+    await store.revokeSessionByRefreshToken(rawToken);
+    assert.equal(await store.isSessionActive(sessionId), false);
 
-    await store.replaceOtp(user.email, store.sha256Hex("123456"));
+    await store.replaceOtp(user.email, "otp-hash");
     const otp = await store.latestOtp(user.email);
     await store.bumpOtpAttempts(otp.id);
     assert.equal((await store.latestOtp(user.email)).attempts, 1);

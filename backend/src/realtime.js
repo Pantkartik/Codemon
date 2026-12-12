@@ -1,3 +1,5 @@
+import { bindTokenLifetime } from "./socketAuth.js";
+
 const ORG_DOC = /^y-org:(.+)$/;
 
 /**
@@ -11,17 +13,19 @@ const ORG_DOC = /^y-org:(.+)$/;
  * Doc names:  y-org:<orgId>   organization workspace (membership required)
  *             y-<roomId>      legacy ad-hoc room (checked by `legacyRoomAccess`)
  */
-export function attachDocumentAuthorization({ ySocketIO, verifyAccessToken, orgService, legacyRoomAccess }) {
+export function attachDocumentAuthorization({ ySocketIO, verifyAccessToken, isSessionActive = async () => true, orgService, legacyRoomAccess }) {
+    // Document sockets obey the same token lifetime as the main socket (see socketAuth.js).
     ySocketIO.nsp.use(async (socket, next) => {
         try {
             const user = verifyAccessToken(socket.handshake.auth?.token);
+            if (!(await isSessionActive(user.sid))) return next(new Error("Unauthorized"));
             const docName = socket.nsp.name.replace(/^\/yjs\|/, "");
             const org = ORG_DOC.exec(docName);
             const allowed = org
                 ? await orgService.canCollaborate(user.userId, org[1])
                 : legacyRoomAccess(user, docName.replace(/^y-/, ""));
             if (!allowed) return next(new Error("Unauthorized"));
-            socket.data.user = user;
+            bindTokenLifetime(socket, user, { verifyAccessToken });
             socket.data.orgId = org ? org[1] : null;
             return next();
         } catch {

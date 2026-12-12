@@ -8,8 +8,11 @@ import {YSocketIO} from "y-socket.io/dist/server"
 import cookieParser from "cookie-parser"
 import path from 'path';
 import { fileURLToPath } from 'url';
-import authRouter, { requireAccessToken, verifyAccessToken, ensureAuthDatabase, findUserByUsername } from "./auth.js";
+import helmet from "helmet"
+import authRouter, { requireActiveSession, verifyAccessToken, ensureAuthDatabase, findUserByUsername, authEvents } from "./auth.js";
+import { bindTokenLifetime, watchRevocations } from "./src/socketAuth.js";
 import { requireEmailVerification } from "./src/config.js";
+import { isSessionActive } from "./src/auth/store.js";
 import { createOrgService } from "./src/orgs/service.js";
 import { createPgRepository } from "./src/orgs/repository.pg.js";
 import { getPool, describeError } from "./src/db/pool.js";
@@ -22,9 +25,40 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express()
+// Behind a reverse proxy (Vercel, Render, nginx) req.ip is the proxy unless Express is told how many
+// hops to trust. Too high lets clients spoof X-Forwarded-For and dodge rate limits; too low (unset)
+// makes every user share one address. Set TRUST_PROXY=1 for a single proxy; leave unset when exposed directly.
+if (process.env.TRUST_PROXY) app.set("trust proxy", /^\d+$/.test(process.env.TRUST_PROXY) ? Number(process.env.TRUST_PROXY) : process.env.TRUST_PROXY)
+else if (process.env.NODE_ENV === "production") console.warn("TRUST_PROXY is not set: behind a proxy every client appears to share one IP, so login rate limits would apply to everyone at once.")
+const clientOrigins = (process.env.CLIENT_ORIGIN ?? "").split(",").map((o) => o.trim()).filter(Boolean)
+// CSP is built for the Monaco editor, which loads from jsDelivr, runs workers from blob: URLs and styles itself
+// inline. It is enforced when CSP_ENFORCE=true and otherwise only reports to the browser console, so a missed
+// source cannot silently break the editor: check the console, then enforce.
+app.use(helmet({
+    contentSecurityPolicy: {
+        reportOnly: process.env.CSP_ENFORCE !== "true",
+        directives: {
+            defaultSrc: ["'self'"],
+            scriptSrc: ["'self'", "https://cdn.jsdelivr.net"],
+            styleSrc: ["'self'", "'unsafe-inline'", "https://cdn.jsdelivr.net"],
+            fontSrc: ["'self'", "data:", "https://cdn.jsdelivr.net"],
+            imgSrc: ["'self'", "data:", "blob:"],
+            connectSrc: ["'self'", "ws:", "wss:", ...clientOrigins],
+            workerSrc: ["'self'", "blob:"],
+            objectSrc: ["'none'"],
+            frameAncestors: ["'none'"],
+            baseUri: ["'self'"],
+            formAction: ["'self'"]
+        }
+    },
+    // API responses carry tokens; make sure no cache keeps them.
+    crossOriginResourcePolicy: { policy: "same-site" }
+}))
+app.use("/api", (req, res, next) => { res.set("Cache-Control", "no-store"); next() })
 app.use(express.static("public"))
-// 50mb is required by the GitHub push endpoint only; everything else stays small.
-app.use('/api/github', express.json({ limit: '50mb' }))
+// 50mb is required by the GitHub push endpoint only, and is only parsed for signed-in users so an
+// anonymous caller cannot make the server buffer 50 MB. Everything else stays small.
+app.use('/api/github', requireActiveSession, express.json({ limit: '50mb' }))
 app.use(express.json({ limit: '100kb' }))
 app.use(cookieParser())
 app.use('/api/auth', authRouter)
@@ -39,14 +73,14 @@ if (process.env.AUTO_MIGRATE === "true") {
     runMigrations().then((applied) => applied.length && console.log(`migrations applied: ${applied.join(", ")}`))
         .catch((error) => console.error("migration failed:", error.message))
 }
-app.use('/api/orgs', createOrgRouter({ service: orgService, requireAuth: [requireAccessToken, withDatabase] }))
+app.use('/api/orgs', createOrgRouter({ service: orgService, requireAuth: [requireActiveSession, withDatabase] }))
 
 // Room Management
 // rooms[roomId] = { type: 'public'|'private', passkey?: string, adminSocketId: string, users: Set<string> }
 const rooms = new Map();
 const passkeyRegex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8}$/;
 
-app.get('/api/rooms', requireAccessToken, (req, res) => {
+app.get('/api/rooms', requireActiveSession, (req, res) => {
     const activeRooms = Array.from(rooms.entries()).map(([id, data]) => ({
         id,
         type: data.type,
@@ -56,7 +90,7 @@ app.get('/api/rooms', requireAccessToken, (req, res) => {
     res.json(activeRooms);
 });
 
-app.post('/api/room/create', requireAccessToken, (req, res) => {
+app.post('/api/room/create', requireActiveSession, (req, res) => {
     const { id, type, passkey } = req.body ?? {};
     const roomId = typeof id === 'string' ? id.trim() : '';
 
@@ -86,7 +120,7 @@ app.post('/api/room/create', requireAccessToken, (req, res) => {
 });
 
 // GitHub Push Endpoint
-app.post('/api/github/push', requireAccessToken, async (req, res) => {
+app.post('/api/github/push', async (req, res) => {
     const { token, repo, commitMessage, files } = req.body;
     if (!token || !repo || !files) return res.status(400).json({ error: "Missing parameters" });
 
@@ -142,12 +176,15 @@ app.post('/api/github/push', requireAccessToken, async (req, res) => {
 
 const httpServer=createServer(app)
 // CLIENT_ORIGIN (comma separated) restricts cross-origin sockets; unset keeps same-origin only.
-const allowedOrigins = process.env.CLIENT_ORIGIN?.split(",").map((o) => o.trim()).filter(Boolean)
+const allowedOrigins = clientOrigins
 const io=new Server(httpServer,{ cors: allowedOrigins?.length ? { origin: allowedOrigins, methods:["GET","POST"] } : undefined })
 
-io.use((socket, next) => {
+io.use(async (socket, next) => {
     try {
-        socket.data.user = verifyAccessToken(socket.handshake.auth?.token);
+        const claims = verifyAccessToken(socket.handshake.auth?.token);
+        // A socket opened with a revoked session's still-unexpired token must not connect either.
+        if (!(await isSessionActive(claims.sid))) throw new Error("revoked");
+        bindTokenLifetime(socket, claims, { verifyAccessToken });
         next();
     } catch {
         next(new Error("Authentication required"));
@@ -166,9 +203,11 @@ if (process.env.DATABASE_URL) {
     ySocketIO.persistence = createYjsPostgresPersistence(getPool())
 }
 ySocketIO.initialize()
+watchRevocations({ authEvents, io, ySocketIO })
 attachDocumentAuthorization({
     ySocketIO,
     verifyAccessToken,
+    isSessionActive,
     orgService,
     legacyRoomAccess: (user, roomId) => Boolean(rooms.get(roomId)?.members.get(user.userId)?.size)
 })
