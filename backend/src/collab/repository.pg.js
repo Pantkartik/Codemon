@@ -21,6 +21,22 @@ const task = (r) => r && {
     id: r.id, orgId: r.org_id, milestoneId: r.milestone_id, title: r.title, done: r.done, doneAt: r.done_at,
     doneBy: r.done_by, createdBy: r.created_by, createdAt: r.created_at
 };
+const bug = (r) => r && {
+    id: r.id, orgId: r.org_id, projectId: r.project_id, projectKey: r.project_key, number: r.number, title: r.title,
+    type: r.type, severity: r.severity, priority: r.priority, status: r.status, steps: r.steps, expected: r.expected,
+    actual: r.actual, environment: r.environment, codeRef: r.code_ref, reporterId: r.reporter_id, reporterName: r.reporter_name,
+    resolverId: r.resolver_id, resolverName: r.resolver_name, milestoneId: r.milestone_id, milestoneTitle: r.milestone_title,
+    createdAt: r.created_at, updatedAt: r.updated_at, closedAt: r.closed_at
+};
+const comment = (r) => ({ id: r.id, orgId: r.org_id, bugId: r.bug_id, authorId: r.author_id, authorName: r.author_name, body: r.body, createdAt: r.created_at });
+const request = (r) => r && {
+    id: r.id, orgId: r.org_id, bugId: r.bug_id, requesterId: r.requester_id, requesterName: r.requester_name, message: r.message,
+    status: r.status, decidedBy: r.decided_by, decidedAt: r.decided_at, createdAt: r.created_at
+};
+const notification = (r) => ({
+    id: r.id, userId: r.user_id, orgId: r.org_id, bugId: r.bug_id, commentId: r.comment_id, actorId: r.actor_id, actorName: r.actor_name,
+    type: r.type, createdAt: r.created_at, readAt: r.read_at, projectId: r.project_id, bugNumber: r.bug_number, bugTitle: r.bug_title, projectKey: r.project_key
+});
 const access = (r) => r && { project: project(r), directRole: r.direct_role, teamRoles: r.team_roles ?? [] };
 const teamMember = (r) => ({ teamId: r.team_id, orgId: r.org_id, userId: r.user_id, username: r.username, role: r.role, addedAt: r.added_at });
 const projectMember = (r) => ({ projectId: r.project_id, orgId: r.org_id, userId: r.user_id, username: r.username, role: r.role, addedAt: r.added_at });
@@ -43,9 +59,27 @@ const accessSelect = (userParam) => `
 // due_date is cast to text so a calendar date stays "2026-03-14" and never passes through a JS Date and a time zone.
 const MILESTONE_SELECT = `select m.id, m.org_id, m.project_id, m.title, m.description, m.due_date::text as due_date, m.status,
            m.created_by, m.created_at, m.closed_at,
-           (select count(*)::int from milestone_tasks t where t.milestone_id = m.id) as task_total,
-           (select count(*)::int from milestone_tasks t where t.milestone_id = m.id and t.done) as task_done
+           -- Linked bugs count as work, finished once resolved or closed.
+           (select count(*)::int from milestone_tasks t where t.milestone_id = m.id)
+             + (select count(*)::int from bugs b where b.milestone_id = m.id) as task_total,
+           (select count(*)::int from milestone_tasks t where t.milestone_id = m.id and t.done)
+             + (select count(*)::int from bugs b where b.milestone_id = m.id and b.status in ('resolved', 'closed')) as task_done
       from milestones m`;
+
+const REQUEST_SELECT = `select r.*, u.username as requester_name from bug_assignment_requests r join users u on u.id = r.requester_id`;
+
+const BUG_SELECT = `select b.*, p.key as project_key, ru.username as reporter_name, su.username as resolver_name, m.title as milestone_title
+      from bugs b
+      join projects p on p.id = b.project_id and p.org_id = b.org_id
+      left join users ru on ru.id = b.reporter_id
+      left join users su on su.id = b.resolver_id
+      left join milestones m on m.id = b.milestone_id`;
+
+// Editable bug columns. Anything not listed here can never be written through updateBug.
+const BUG_COLUMNS = {
+    title: "title", type: "type", severity: "severity", priority: "priority", steps: "steps", expected: "expected",
+    actual: "actual", environment: "environment", codeRef: "code_ref", milestoneId: "milestone_id"
+};
 
 async function logEvent(c, orgId, projectId, event) {
     if (!event) return;
@@ -375,17 +409,217 @@ export function createPgCollabRepository(db = getPool()) {
             });
         },
 
+        // ---- bugs ----
+        countBugs: async (orgId, projectId) =>
+            (await q("select count(*)::int as n from bugs where org_id = $1 and project_id = $2", [orgId, projectId])).rows[0].n,
+        async createBug({ orgId, projectId, fields, reporterId, event }) {
+            return tx(async (c) => {
+                // The UPDATE locks the project row, so concurrent reports take turns and numbers are gap-free.
+                const seq = await c.query("update projects set bug_seq = bug_seq + 1 where org_id = $1 and id = $2 returning bug_seq", [orgId, projectId]);
+                if (!seq.rowCount) return null;
+                const { rows } = await c.query(
+                    `insert into bugs (project_id, org_id, number, title, type, severity, priority, steps, expected, actual, environment, code_ref, reporter_id, milestone_id)
+                     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) returning id`,
+                    [projectId, orgId, seq.rows[0].bug_seq, fields.title, fields.type, fields.severity, fields.priority, fields.steps,
+                        fields.expected, fields.actual, fields.environment, fields.codeRef, reporterId, fields.milestoneId ?? null]);
+                await logEvent(c, orgId, projectId, event && { ...event, payload: { ...event.payload, bugId: rows[0].id, bugNumber: seq.rows[0].bug_seq } });
+                return bug((await c.query(`${BUG_SELECT} where b.id = $1`, [rows[0].id])).rows[0]);
+            });
+        },
+        getBug: async (orgId, projectId, bugId) =>
+            bug((await q(`${BUG_SELECT} where b.org_id = $1 and b.project_id = $2 and b.id = $3`, [orgId, projectId, bugId])).rows[0]) ?? null,
+        async listBugs({ orgId, projectId, filters = {}, limit, after }) {
+            const { rows } = await q(
+                `${BUG_SELECT}
+                  where b.org_id = $1 and b.project_id = $2
+                    and ($3::text[] is null or b.status = any($3))
+                    and ($4::text is null or b.severity = $4)
+                    and ($5::text is null or b.type = $5)
+                    and ($6::uuid is null or b.resolver_id = $6)
+                    and ($7::uuid is null or b.reporter_id = $7)
+                    and ($8::uuid is null or b.milestone_id = $8)
+                    and ($9::timestamptz is null or (b.created_at, b.id) < ($9, $10::uuid))
+                  order by b.created_at desc, b.id desc limit $11`,
+                [orgId, projectId, filters.statuses ?? null, filters.severity ?? null, filters.type ?? null, filters.resolverId ?? null,
+                    filters.reporterId ?? null, filters.milestoneId ?? null, after?.createdAt ?? null, after?.id ?? null, limit]);
+            return rows.map(bug);
+        },
+        // patch.milestoneId: undefined leaves it alone, null unlinks.
+        async updateBug({ orgId, projectId, bugId, patch, event }) {
+            const sets = [];
+            const params = [orgId, projectId, bugId];
+            for (const [key, value] of Object.entries(patch)) {
+                if (value === undefined || !BUG_COLUMNS[key]) continue;
+                params.push(value);
+                sets.push(`${BUG_COLUMNS[key]} = $${params.length}`);
+            }
+            try {
+                return await tx(async (c) => {
+                    const r = await c.query(
+                        `update bugs set ${[...sets, "updated_at = now()"].join(", ")} where org_id = $1 and project_id = $2 and id = $3 returning id`, params);
+                    if (!r.rowCount) return null;
+                    await logEvent(c, orgId, projectId, event);
+                    return bug((await c.query(`${BUG_SELECT} where b.id = $1`, [bugId])).rows[0]);
+                });
+            } catch (error) {
+                if (error?.code === FOREIGN_KEY_VIOLATION) return "bad_milestone"; // a milestone of another project
+                throw error;
+            }
+        },
+        async setBugStatus({ orgId, projectId, bugId, status, now, event }) {
+            return tx(async (c) => {
+                const r = await c.query(
+                    "update bugs set status = $4, closed_at = $5, updated_at = $6 where org_id = $1 and project_id = $2 and id = $3 returning id",
+                    [orgId, projectId, bugId, status, status === "closed" ? now : null, now]);
+                if (!r.rowCount) return null;
+                await logEvent(c, orgId, projectId, event);
+                return bug((await c.query(`${BUG_SELECT} where b.id = $1`, [bugId])).rows[0]);
+            });
+        },
+        async setResolver({ orgId, projectId, bugId, resolverId, event }) {
+            return tx(async (c) => {
+                const r = await c.query(
+                    "update bugs set resolver_id = $4, updated_at = now() where org_id = $1 and project_id = $2 and id = $3 returning id",
+                    [orgId, projectId, bugId, resolverId]);
+                if (!r.rowCount) return null;
+                await logEvent(c, orgId, projectId, event);
+                return bug((await c.query(`${BUG_SELECT} where b.id = $1`, [bugId])).rows[0]);
+            });
+        },
+
+        // ---- bug comments ----
+        countComments: async (orgId, bugId) =>
+            (await q("select count(*)::int as n from bug_comments where org_id = $1 and bug_id = $2", [orgId, bugId])).rows[0].n,
+        async addComment({ orgId, projectId, bugId, authorId, body, notifications: toNotify = [], event }) {
+            return tx(async (c) => {
+                const { rows } = await c.query(
+                    `insert into bug_comments (bug_id, org_id, author_id, body)
+                     select b.id, b.org_id, $4, $5 from bugs b where b.org_id = $1 and b.project_id = $2 and b.id = $3 returning *`,
+                    [orgId, projectId, bugId, authorId, body]);
+                if (!rows[0]) return null;
+                for (const n of toNotify) {
+                    await c.query(
+                        "insert into notifications (user_id, org_id, bug_id, comment_id, actor_id, type) values ($1, $2, $3, $4, $5, $6)",
+                        [n.userId, orgId, bugId, rows[0].id, authorId, n.type]);
+                }
+                await logEvent(c, orgId, projectId, event && { ...event, payload: { ...event.payload, commentId: rows[0].id } });
+                const author = await c.query("select username from users where id = $1", [authorId]);
+                return comment({ ...rows[0], author_name: author.rows[0]?.username });
+            });
+        },
+        // Oldest first. `after` is the (createdAt, id) of the last row of the previous page.
+        async listComments({ orgId, projectId, bugId, limit, after }) {
+            const { rows } = await q(
+                `select c.*, u.username as author_name from bug_comments c
+                   join bugs b on b.id = c.bug_id and b.org_id = c.org_id
+                   left join users u on u.id = c.author_id
+                  where c.org_id = $1 and b.project_id = $2 and c.bug_id = $3
+                    and ($4::timestamptz is null or (c.created_at, c.id) > ($4, $5::uuid))
+                  order by c.created_at, c.id limit $6`,
+                [orgId, projectId, bugId, after?.createdAt ?? null, after?.id ?? null, limit]);
+            return rows.map(comment);
+        },
+
+        // ---- assignment requests ----
+        async createRequest({ orgId, projectId, bugId, requesterId, message, event }) {
+            return tx(async (c) => {
+                const exists = await c.query("select 1 from bugs where org_id = $1 and project_id = $2 and id = $3", [orgId, projectId, bugId]);
+                if (!exists.rowCount) return null;
+                const { rows } = await c.query(
+                    `insert into bug_assignment_requests (bug_id, org_id, requester_id, message) values ($1, $2, $3, $4)
+                     on conflict (bug_id, requester_id) where status = 'pending' do nothing returning id`, [bugId, orgId, requesterId, message]);
+                if (!rows[0]) return "exists";
+                await logEvent(c, orgId, projectId, event);
+                return request((await c.query(REQUEST_SELECT + " where r.id = $1", [rows[0].id])).rows[0]);
+            });
+        },
+        async listRequests(orgId, projectId, bugId) {
+            const { rows } = await q(
+                `${REQUEST_SELECT} join bugs b on b.id = r.bug_id and b.org_id = r.org_id
+                  where r.org_id = $1 and b.project_id = $2 and r.bug_id = $3 order by r.created_at desc, r.id desc`, [orgId, projectId, bugId]);
+            return rows.map(request);
+        },
+        async getRequest(orgId, projectId, bugId, requestId) {
+            const { rows } = await q(
+                `${REQUEST_SELECT} join bugs b on b.id = r.bug_id and b.org_id = r.org_id
+                  where r.org_id = $1 and b.project_id = $2 and r.bug_id = $3 and r.id = $4`, [orgId, projectId, bugId, requestId]);
+            return request(rows[0]) ?? null;
+        },
+        // Atomic: decides a still-pending request and, when approved, makes the requester the resolver.
+        // The conditional UPDATE means two administrators deciding at once cannot both win.
+        async decideRequest({ orgId, projectId, bugId, requestId, decision, decidedBy, now, event, notification: note }) {
+            return tx(async (c) => {
+                const { rows } = await c.query(
+                    `update bug_assignment_requests r set status = $5, decided_by = $6, decided_at = $7
+                       from bugs b
+                      where r.id = $4 and r.bug_id = $3 and r.org_id = $1 and b.id = r.bug_id and b.org_id = r.org_id
+                        and b.project_id = $2 and r.status = 'pending' returning r.id, r.requester_id`,
+                    [orgId, projectId, bugId, requestId, decision, decidedBy, now]);
+                if (!rows[0]) return null;
+                if (decision === "approved") {
+                    await c.query("update bugs set resolver_id = $2, updated_at = $3 where id = $1", [bugId, rows[0].requester_id, now]);
+                }
+                if (note) {
+                    await c.query("insert into notifications (user_id, org_id, bug_id, actor_id, type) values ($1, $2, $3, $4, $5)",
+                        [note.userId, orgId, bugId, note.actorId ?? null, note.type]);
+                }
+                await logEvent(c, orgId, projectId, event);
+                return request((await c.query(REQUEST_SELECT + " where r.id = $1", [requestId])).rows[0]);
+            });
+        },
+
+        // ---- who can see a project ----
+        // User ids holding a direct or team grant. Organization owners and admins are added by the service.
+        async listProjectGrants(orgId, projectId) {
+            const { rows } = await q(
+                `select user_id from project_members where org_id = $1 and project_id = $2
+                 union
+                 select tm.user_id from project_teams pt join team_members tm on tm.team_id = pt.team_id and tm.org_id = pt.org_id
+                  where pt.org_id = $1 and pt.project_id = $2`, [orgId, projectId]);
+            return rows.map((r) => r.user_id);
+        },
+
+        // ---- notifications ----
+        async listNotifications({ userId, unreadOnly, limit, after }) {
+            const { rows } = await q(
+                `select n.*, b.project_id, b.number as bug_number, b.title as bug_title, p.key as project_key, u.username as actor_name
+                   from notifications n
+                   join bugs b on b.id = n.bug_id and b.org_id = n.org_id
+                   join projects p on p.id = b.project_id
+                   left join users u on u.id = n.actor_id
+                  where n.user_id = $1 and ($2::boolean = false or n.read_at is null)
+                    and ($3::timestamptz is null or (n.created_at, n.id) < ($3, $4::uuid))
+                  order by n.created_at desc, n.id desc limit $5`,
+                [userId, Boolean(unreadOnly), after?.createdAt ?? null, after?.id ?? null, limit]);
+            return rows.map(notification);
+        },
+        countUnread: async (userId) =>
+            (await q("select count(*)::int as n from notifications where user_id = $1 and read_at is null", [userId])).rows[0].n,
+        // ids: array to mark those, or null for all. Only the caller's own rows are ever touched.
+        async markRead({ userId, ids, now }) {
+            return (await q("update notifications set read_at = $3 where user_id = $1 and read_at is null and ($2::uuid[] is null or id = any($2))",
+                [userId, ids ?? null, now])).rowCount;
+        },
+
         // ---- history ----
-        async listEvents({ orgId, projectId, limit, before }) {
+        async listEvents({ orgId, projectId, limit, before, bugId }) {
             const { rows } = await q(
                 `select e.*, u.username as actor_name from project_events e left join users u on u.id = e.actor_id
                   where e.org_id = $1 and e.project_id = $2 and ($3::bigint is null or e.id < $3)
-                  order by e.id desc limit $4`, [orgId, projectId, before ?? null, limit]);
+                    and ($5::text is null or e.payload->>'bugId' = $5)
+                  order by e.id desc limit $4`, [orgId, projectId, before ?? null, limit, bugId ?? null]);
             return rows.map(eventRow);
         },
 
         // Foreign keys with ON DELETE CASCADE already do this; kept so the service can call both repositories alike.
-        async purgeUser() {},
+        // Memberships cascade by foreign key; these rows reference users, not memberships, so they are cleaned here.
+        async purgeUser(orgId, userId) {
+            await tx(async (c) => {
+                await c.query("update bugs set resolver_id = null where org_id = $1 and resolver_id = $2", [orgId, userId]);
+                await c.query("delete from bug_assignment_requests where org_id = $1 and requester_id = $2 and status = 'pending'", [orgId, userId]);
+                await c.query("delete from notifications where org_id = $1 and user_id = $2", [orgId, userId]);
+            });
+        },
         async purgeOrg() {}
     };
 }

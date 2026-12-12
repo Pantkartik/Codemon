@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import express from "express";
-import { createCollabRouter } from "../src/collab/router.js";
+import { createCollabRouter, createNotificationRouter } from "../src/collab/router.js";
 import { createCollabService } from "../src/collab/service.js";
 import { createMemoryCollabRepository } from "../src/collab/repository.memory.js";
 import { setup } from "./helpers.js";
@@ -11,6 +11,7 @@ async function boot(limits) {
     const collab = createCollabService({
         repo: createMemoryCollabRepository(),
         getOrgMembership: (orgId, userId) => base.repo.getMembership(orgId, userId),
+        listOrgMembers: (orgId) => base.repo.listMembers(orgId),
         orgEvents: base.service.events
     });
     const app = express();
@@ -23,10 +24,12 @@ async function boot(limits) {
     };
     // Same shape as server.js: collab first, then everything else under /api/orgs.
     app.use("/api/orgs", createCollabRouter({ service: collab, requireAuth, limits, isValidId: (v) => /^[\w-]+$/.test(v) }));
+    app.use("/api/notifications", createNotificationRouter({ service: collab, requireAuth, limits, isValidId: (v) => /^[\w-]+$/.test(v) }));
     app.use("/api/orgs", (req, res) => res.status(404).json({ code: "fallthrough" }));
     const server = await new Promise((r) => { const s = app.listen(0, () => r(s)); });
     const call = async (as, method, path, body, raw) => {
-        const res = await fetch(`http://127.0.0.1:${server.address().port}/api/orgs${path}`, {
+        const url = path.startsWith("@") ? `/api/notifications${path.slice(1)}` : `/api/orgs${path}`;
+        const res = await fetch(`http://127.0.0.1:${server.address().port}${url}`, {
             method,
             headers: { "content-type": "application/json", ...(as ? { "x-test-user": as } : {}) },
             body: raw ?? (body ? JSON.stringify(body) : undefined)
@@ -165,5 +168,70 @@ test("milestone routes: lead plans, contributor ticks tasks, viewer reads, spoof
     assert.equal((await call("alice", "GET", `${base}/bad%20id`)).status, 404);
     assert.equal((await call(null, "GET", base)).status, 401);
     assert.equal((await call("alice", "POST", base, { title: "Bad date", dueDate: "2026-13-40" })).status, 400);
+    ctx.close();
+});
+
+const REPORT = {
+    title: "Cursor jumps on reconnect", type: "functional", severity: "high",
+    steps: "1. Open\n2. Reconnect", expected: "Stays put", actual: "Jumps to line 1"
+};
+
+test("bug routes: tester files, contributor requests, lead approves, mention notifies", async () => {
+    const ctx = await boot();
+    const { call } = ctx;
+    const org = await seed(ctx);
+    for (const n of ["tess", "dee"]) ctx.base.register(n);
+    const add = (n) => ctx.base.service.addMember({ userId: "u-alice", username: "alice" }, org.id, n);
+    await add("tess"); await add("dee");
+    const pid = (await call("alice", "POST", `/${org.id}/projects`, { name: "Bug host", key: "BGH" })).body.id;
+    const grant = (user, role) => call("alice", "POST", `/${org.id}/projects/${pid}/members`, { userId: `u-${user}`, role });
+    assert.equal((await grant("tess", "tester")).status, 201);
+    await grant("bob", "contributor");
+    const base = `/${org.id}/projects/${pid}`;
+
+    assert.equal((await call(null, "GET", `${base}/bugs`)).status, 401);
+    assert.equal((await call("bob", "POST", `${base}/bugs`, { ...REPORT, reporter: "u-alice", reporterId: "u-alice" })).status, 201); // contributors file too
+    const filed = await call("tess", "POST", `${base}/bugs`, { ...REPORT, reporterId: "u-alice", status: "closed", resolverId: "u-bob" });
+    assert.equal(filed.status, 201);
+    assert.equal(filed.body.key, "BGH-2");
+    assert.equal(filed.body.reporter.id, "u-tess");     // identity comes from the session
+    assert.equal(filed.body.status, "open");             // status and resolver cannot be injected
+    assert.equal(filed.body.resolver, null);
+    assert.equal((await call("dee", "POST", `${base}/bugs`, REPORT)).status, 404);
+    assert.equal((await call("tess", "POST", `${base}/bugs`, { ...REPORT, type: "meh" })).status, 400);
+
+    const bugPath = `${base}/bugs/${filed.body.id}`;
+    const asked = await call("bob", "POST", `${bugPath}/requests`, { message: "mine" });
+    assert.equal(asked.status, 201);
+    assert.equal((await call("tess", "POST", `${bugPath}/requests`, {})).status, 403);
+    assert.equal((await call("bob", "POST", `${bugPath}/requests/${asked.body.id}/decision`, { decision: "approve" })).status, 403);
+    const approved = await call("alice", "POST", `${bugPath}/requests/${asked.body.id}/decision`, { decision: "approve" });
+    assert.equal(approved.body.bug.resolver.name, "bob");
+    assert.equal((await call("alice", "POST", `${bugPath}/requests/${asked.body.id}/decision`, { decision: "approve" })).body.code, "request_decided");
+
+    assert.equal((await call("bob", "POST", `${bugPath}/comments`, { body: "ping @alice and @dee" })).body.mentioned.length, 1);
+    assert.equal((await call("alice", "GET", "@/unread-count")).body.unread, 1);
+    const list = (await call("alice", "GET", "@/")).body.items;
+    assert.equal(list[0].bugKey, "BGH-2");
+    assert.equal((await call("dee", "GET", "@/")).body.items.length, 0);
+    assert.equal((await call("bob", "POST", "@/read", { ids: [list[0].id] })).body.marked, 0);   // not bob's
+    assert.equal((await call("alice", "POST", "@/read", { ids: [list[0].id] })).body.marked, 1);
+    assert.equal((await call("alice", "POST", "@/read", {})).status, 400);
+    assert.equal((await call(null, "GET", "@/")).status, 401);
+    assert.equal((await call("tess", "POST", `${bugPath}/status`, { status: "triaged" })).status, 403);
+    assert.equal((await call("alice", "POST", `${bugPath}/status`, { status: "triaged" })).body.status, "triaged");
+    assert.equal((await call("alice", "GET", `${bugPath}/history`)).body.items.length >= 4, true);
+    assert.equal((await call("alice", "GET", `${bugPath}/nope`)).status, 404);
+    assert.equal((await call("alice", "GET", `${base}/bugs/bad%20id`)).status, 404);
+    ctx.close();
+});
+
+test("bug reports have their own hourly limit", async () => {
+    const ctx = await boot({ write: 1000, create: 1000, bugReport: 2 });
+    const { call } = ctx;
+    const org = await seed(ctx);
+    const pid = (await call("alice", "POST", `/${org.id}/projects`, { name: "Limit host", key: "LIM" })).body.id;
+    for (let i = 0; i < 2; i += 1) assert.equal((await call("alice", "POST", `/${org.id}/projects/${pid}/bugs`, REPORT)).status, 201);
+    assert.equal((await call("alice", "POST", `/${org.id}/projects/${pid}/bugs`, REPORT)).status, 429);
     ctx.close();
 });

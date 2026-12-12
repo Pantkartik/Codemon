@@ -17,10 +17,11 @@ export function createCollabRouter({ service, requireAuth, limits = {}, isValidI
     const router = express.Router();
     const writes = createRateLimiter({ windowMs: MINUTE, max: limits.write ?? 60 });
     const creates = createRateLimiter({ windowMs: 60 * MINUTE, max: limits.create ?? 20 });
+    const bugReports = createRateLimiter({ windowMs: 60 * MINUTE, max: limits.bugReport ?? 30 });
     const userKey = (scope) => (req) => `${scope}:${req.authUser.userId}`;
     const me = (req) => ({ userId: req.authUser.userId, username: req.authUser.username });
 
-    for (const name of ["orgId", "projectId", "teamId", "userId", "milestoneId", "taskId"]) router.param(name, idParam(isValidId));
+    for (const name of ["orgId", "projectId", "teamId", "userId", "milestoneId", "taskId", "bugId", "requestId"]) router.param(name, idParam(isValidId));
     router.use("/:orgId/projects", requireAuth);
     router.use("/:orgId/teams", requireAuth);
     // Every write endpoint shares one per-user budget; creation has a tighter hourly one on top.
@@ -88,6 +89,42 @@ export function createCollabRouter({ service, requireAuth, limits = {}, isValidI
     router.delete(`${m}/:milestoneId/tasks/:taskId`,
         handler((req) => service.deleteTask(me(req), p(req).orgId, p(req).projectId, p(req).milestoneId, p(req).taskId)));
 
+    // ---- bugs ----
+    const b = "/:orgId/projects/:projectId/bugs";
+    router.get("/:orgId/projects/:projectId/mentionable", handler((req) => service.listMentionable(me(req), p(req).orgId, p(req).projectId)));
+    router.get(b, handler((req) => service.listBugs(me(req), p(req).orgId, p(req).projectId, req.query)));
+    router.post(b, bugReports.middleware(userKey("bug-report")),
+        handler((req, res) => { res.status(201); return service.reportBug(me(req), p(req).orgId, p(req).projectId, req.body); }));
+    router.get(`${b}/:bugId`, handler((req) => service.getBug(me(req), p(req).orgId, p(req).projectId, p(req).bugId)));
+    router.patch(`${b}/:bugId`, handler((req) => service.updateBug(me(req), p(req).orgId, p(req).projectId, p(req).bugId, req.body)));
+    router.post(`${b}/:bugId/status`, handler((req) => service.changeBugStatus(me(req), p(req).orgId, p(req).projectId, p(req).bugId, req.body?.status)));
+    router.get(`${b}/:bugId/history`, handler((req) => service.listBugHistory(me(req), p(req).orgId, p(req).projectId, p(req).bugId, req.query)));
+    router.get(`${b}/:bugId/comments`, handler((req) => service.listBugComments(me(req), p(req).orgId, p(req).projectId, p(req).bugId, req.query)));
+    router.post(`${b}/:bugId/comments`,
+        handler((req, res) => { res.status(201); return service.addBugComment(me(req), p(req).orgId, p(req).projectId, p(req).bugId, req.body); }));
+    router.get(`${b}/:bugId/requests`, handler((req) => service.listAssignmentRequests(me(req), p(req).orgId, p(req).projectId, p(req).bugId)));
+    router.post(`${b}/:bugId/requests`,
+        handler((req, res) => { res.status(201); return service.requestAssignment(me(req), p(req).orgId, p(req).projectId, p(req).bugId, req.body); }));
+    router.post(`${b}/:bugId/requests/:requestId/decision`,
+        handler((req) => service.decideAssignment(me(req), p(req).orgId, p(req).projectId, p(req).bugId, p(req).requestId, req.body?.decision)));
+    router.delete(`${b}/:bugId/resolver`, handler((req) => service.clearResolver(me(req), p(req).orgId, p(req).projectId, p(req).bugId)));
+
     router.use(errorHandler("collab router"));
+    return router;
+}
+
+/**
+ * In-app notifications, mounted at /api/notifications. They belong to the signed-in user, never to an
+ * organization, so there is no id in the path to tamper with: the user always comes from the token.
+ */
+export function createNotificationRouter({ service, requireAuth, limits = {} }) {
+    const router = express.Router();
+    const writes = createRateLimiter({ windowMs: MINUTE, max: limits.write ?? 60 });
+    const me = (req) => ({ userId: req.authUser.userId, username: req.authUser.username });
+    router.use(requireAuth);
+    router.get("/", handler((req) => service.listNotifications(me(req), req.query)));
+    router.get("/unread-count", handler((req) => service.unreadNotificationCount(me(req))));
+    router.post("/read", writes.middleware((req) => `notif-write:${req.authUser.userId}`), handler((req) => service.markNotificationsRead(me(req), req.body)));
+    router.use(errorHandler("notification router"));
     return router;
 }

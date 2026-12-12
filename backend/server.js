@@ -21,7 +21,7 @@ import { createYjsPostgresPersistence } from "./src/db/yjsPersistence.js";
 import { createOrgRouter } from "./src/orgs/router.js";
 import { createCollabService } from "./src/collab/service.js";
 import { createPgCollabRepository } from "./src/collab/repository.pg.js";
-import { createCollabRouter } from "./src/collab/router.js";
+import { createCollabRouter, createNotificationRouter } from "./src/collab/router.js";
 import { attachDocumentAuthorization, enforceAwarenessIdentity } from "./src/realtime.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -80,11 +80,13 @@ const orgRepo = createPgRepository()
 const collabService = createCollabService({
     repo: createPgCollabRepository(),
     getOrgMembership: (orgId, userId) => orgRepo.getMembership(orgId, userId),
+    listOrgMembers: (orgId) => orgRepo.listMembers(orgId),
     orgEvents: orgService.events
 })
 const requireOrgApiAuth = [requireActiveSession, withDatabase]
 // Projects and teams first: it authenticates only its own paths (/:orgId/projects, /:orgId/teams) and falls through for the rest.
 app.use('/api/orgs', createCollabRouter({ service: collabService, requireAuth: requireOrgApiAuth }))
+app.use('/api/notifications', createNotificationRouter({ service: collabService, requireAuth: requireOrgApiAuth }))
 app.use('/api/orgs', createOrgRouter({ service: orgService, requireAuth: requireOrgApiAuth }))
 
 // Room Management

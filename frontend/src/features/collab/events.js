@@ -1,5 +1,7 @@
 import { projectRoleLabel } from "./permissions.js";
 
+const label = (status) => String(status ?? "").replace("_", " ");
+const bugRef = (p) => (p.bugNumber ? `bug #${p.bugNumber}` : "a bug") + (p.bugTitle ? ` \u201c${p.bugTitle}\u201d` : "");
 const who = (e) => e.actor ?? "Someone";
 
 /** One plain sentence per project history entry. Unknown types degrade to their raw name. */
@@ -28,6 +30,14 @@ export function describeEvent(e) {
     case "task.reopened": return `${who(e)} reopened task "${p.taskTitle}" in ${p.milestoneTitle}`;
     case "task.renamed": return `${who(e)} renamed a task in ${p.milestoneTitle} to "${p.taskTitle}"`;
     case "task.removed": return `${who(e)} removed task "${p.taskTitle}" from ${p.milestoneTitle}`;
+    case "bug.reported": return `${who(e)} reported ${bugRef(p)}`;
+    case "bug.updated": return `${who(e)} edited ${bugRef(p)} (${(p.changed ?? []).join(", ")})`;
+    case "bug.status_changed": return `${who(e)} moved ${bugRef(p)} from ${label(p.from)} to ${label(p.to)}`;
+    case "bug.assignment_requested": return `${p.requester ?? who(e)} asked to resolve ${bugRef(p)}`;
+    case "bug.assignment_approved": return `${who(e)} approved ${p.resolver} as resolver of ${bugRef(p)}`;
+    case "bug.assignment_rejected": return `${who(e)} declined ${p.resolver}'s request on ${bugRef(p)}`;
+    case "bug.unassigned": return `${who(e)} removed ${p.previous ?? "the resolver"} from ${bugRef(p)}`;
+    case "bug.commented": return `${who(e)} commented on ${bugRef(p)}`;
     default: return e.type;
   }
 }
