@@ -19,7 +19,7 @@ import { getPool, describeError } from "./src/db/pool.js";
 import { runMigrations } from "./src/db/migrate.js";
 import { createYjsPostgresPersistence } from "./src/db/yjsPersistence.js";
 import { createOrgRouter } from "./src/orgs/router.js";
-import { attachDocumentAuthorization } from "./src/realtime.js";
+import { attachDocumentAuthorization, enforceAwarenessIdentity } from "./src/realtime.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -204,6 +204,7 @@ if (process.env.DATABASE_URL) {
 }
 ySocketIO.initialize()
 watchRevocations({ authEvents, io, ySocketIO })
+enforceAwarenessIdentity(ySocketIO)
 attachDocumentAuthorization({
     ySocketIO,
     verifyAccessToken,
