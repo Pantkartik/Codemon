@@ -1,0 +1,174 @@
+/* Codemon design tokens.
+   One source of truth for colour, type, spacing, radius and motion. Feature CSS
+   should read these variables instead of hard-coding values. Dark is the default;
+   light is selected with <html data-theme="light"> (see ui/theme.js). */
+
+:root {
+  color-scheme: dark;
+
+  /* Surfaces, from furthest to nearest */
+  --bg: #0b0b0e;
+  --surface: #111115;
+  --raised: #18181d;
+  --overlay: #1d1d23;
+  --field: #0b0b0e; /* inputs sit inset in dark and lifted in light */
+  --scrim: rgb(5 5 8 / 0.72);
+
+  /* Lines */
+  --line: #26262d;
+  --line-strong: #3a3a44;
+
+  /* Text. --muted keeps 4.5:1 on every surface; --faint is for decoration and disabled only. */
+  --text: #ececf1;
+  --muted: #9a9aa8;
+  --faint: #6c6c79;
+
+  /* Accent and status. Each has a soft tint for backgrounds and a strong ink for text on top of the solid. */
+  --accent: #7aa2f7;
+  --accent-ink: #0b0b0e;
+  --accent-soft: rgb(122 162 247 / 0.14);
+  --success: #6fcf97;
+  --success-soft: rgb(111 207 151 / 0.14);
+  --danger: #f7768e;
+  --danger-soft: rgb(247 118 142 / 0.14);
+  --warning: #e0af68;
+  --warning-soft: rgb(224 175 104 / 0.14);
+
+  --focus-ring: var(--accent);
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.4);
+  --shadow-lg: 0 16px 40px rgb(0 0 0 / 0.55), 0 0 0 1px var(--line);
+
+  /* Type */
+  --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --text-xs: 0.75rem;     /* 12 */
+  --text-sm: 0.8125rem;   /* 13 */
+  --text-md: 0.875rem;    /* 14, body */
+  --text-lg: 1rem;        /* 16 */
+  --text-xl: 1.25rem;     /* 20 */
+  --text-2xl: 1.5rem;     /* 24 */
+  --leading: 1.5;
+  --tracking-caps: 0.06em;
+
+  /* Space (4px grid), radius */
+  --s-1: 4px; --s-2: 8px; --s-3: 12px; --s-4: 16px; --s-5: 24px; --s-6: 32px; --s-7: 48px;
+  --r-sm: 6px; --r-md: 8px; --r-lg: 12px; --r-pill: 999px;
+
+  /* Motion identity: "Corporate" personality.
+     One signature easing for everything spatial, three durations, ease-in for exits.
+     Hover stays under 100ms and press under 150ms so input always feels immediate. */
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --dur-hover: 90ms;
+  --dur-press: 110ms;
+  --dur-quick: 150ms;
+  --dur-standard: 250ms;
+  --dur-slow: 400ms;
+  --enter-distance: 8px;
+  --stagger-step: 50ms;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f5f5f8;
+  --surface: #ffffff;
+  --raised: #f0f0f4;
+  --overlay: #ffffff;
+  --field: #ffffff;
+  --scrim: rgb(20 20 30 / 0.45);
+  --line: #e1e1e8;
+  --line-strong: #c8c8d3;
+  --text: #17171c;
+  --muted: #5a5a68;
+  --faint: #8e8e9b;
+  --accent: #3454d1;
+  --accent-ink: #ffffff;
+  --accent-soft: rgb(52 84 209 / 0.1);
+  --success: #1c7a4a;
+  --success-soft: rgb(28 122 74 / 0.1);
+  --danger: #c4294a;
+  --danger-soft: rgb(196 41 74 / 0.09);
+  --warning: #8f5f00;
+  --warning-soft: rgb(143 95 0 / 0.1);
+  --shadow-sm: 0 1px 2px rgb(20 20 30 / 0.08);
+  --shadow-lg: 0 16px 40px rgb(20 20 30 / 0.18), 0 0 0 1px var(--line);
+}
+
+/* Follow the OS until the user chooses. ui/theme.js sets data-theme explicitly once they do. */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) {
+    color-scheme: light;
+    --bg: #f5f5f8; --surface: #ffffff; --raised: #f0f0f4; --overlay: #ffffff; --field: #ffffff;
+    --scrim: rgb(20 20 30 / 0.45); --line: #e1e1e8; --line-strong: #c8c8d3;
+    --text: #17171c; --muted: #5a5a68; --faint: #8e8e9b;
+    --accent: #3454d1; --accent-ink: #ffffff; --accent-soft: rgb(52 84 209 / 0.1);
+    --success: #1c7a4a; --success-soft: rgb(28 122 74 / 0.1);
+    --danger: #c4294a; --danger-soft: rgb(196 41 74 / 0.09);
+    --warning: #8f5f00; --warning-soft: rgb(143 95 0 / 0.1);
+    --shadow-sm: 0 1px 2px rgb(20 20 30 / 0.08);
+    --shadow-lg: 0 16px 40px rgb(20 20 30 / 0.18), 0 0 0 1px var(--line);
+  }
+}
+
+/* ---- Base ---- */
+html { background: var(--bg); }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: var(--text-md);
+  line-height: var(--leading);
+  -webkit-font-smoothing: antialiased;
+}
+code, pre, kbd, .font-mono { font-family: var(--font-mono); }
+::selection { background: var(--accent-soft); }
+
+/* One focus treatment for the whole app: visible for keyboard, quiet for mouse. */
+:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* ---- Motion primitives ----
+   Everything animates transform and opacity only. Layout properties never animate. */
+@keyframes ui-enter { from { opacity: 0; transform: translateY(var(--enter-distance)); } to { opacity: 1; transform: none; } }
+@keyframes ui-exit { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(calc(var(--enter-distance) * -0.5)); } }
+@keyframes ui-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes ui-fade-out { from { opacity: 1; } to { opacity: 0; } }
+@keyframes ui-dialog-in { from { opacity: 0; transform: translateY(12px) scale(0.98); } to { opacity: 1; transform: none; } }
+@keyframes ui-dialog-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(6px) scale(0.99); } }
+@keyframes ui-toast-in { from { opacity: 0; transform: translateX(16px); } to { opacity: 1; transform: none; } }
+@keyframes ui-toast-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateX(16px); } }
+/* Error shake: 3 oscillations, 360ms, no overshoot past the amplitude. */
+@keyframes ui-shake {
+  0%, 100% { transform: translateX(0); }
+  17% { transform: translateX(-5px); } 33% { transform: translateX(5px); }
+  50% { transform: translateX(-4px); } 67% { transform: translateX(4px); }
+  83% { transform: translateX(-2px); }
+}
+/* Success pop: a short scale with 3% overshoot. */
+@keyframes ui-pop { 0% { transform: scale(1); } 45% { transform: scale(1.03); } 100% { transform: scale(1); } }
+@keyframes ui-spin { to { transform: rotate(360deg); } }
+@keyframes ui-shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+@keyframes ui-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+
+.ui-enter { animation: ui-enter var(--dur-standard) var(--ease) both; }
+/* Lists: set style="--i:n" on each child. 50ms steps, capped at six so the whole cascade stays under 300ms. */
+.ui-stagger > * { animation: ui-enter var(--dur-standard) var(--ease) both; animation-delay: calc(min(var(--i, 0), 5) * var(--stagger-step)); }
+.ui-shake { animation: ui-shake 360ms var(--ease) both; }
+.ui-pop { animation: ui-pop var(--dur-standard) var(--ease); }
+
+/* Reduced motion: no travel, no scaling, no looping. State changes still happen, they just do not move.
+   Entrances become a quick opacity change so content never appears to pop in abruptly. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 1ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+    scroll-behavior: auto !important;
+  }
+  .ui-enter, .ui-stagger > * { animation: ui-fade-in var(--dur-quick) linear both !important; }
+  .ui-skeleton::after { display: none; }
+}

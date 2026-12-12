@@ -2,12 +2,14 @@ import { useCallback, useEffect, useState } from "react";
 import "./collab.css";
 import { TEAM_ROLES, canManageRoster, canManageTeams, isOrgAdmin, teamRoleLabel } from "./permissions";
 import { useAction } from "./useAction";
+import { Button, EmptyState, SkeletonRows, Banner, toast, useConfirm } from "../../ui";
 
 function TeamDetail({ api, org, orgMembers, self, teamId, onBack, onChanged }) {
   const [team, setTeam] = useState(null);
   const [roster, setRoster] = useState([]);
   const [pick, setPick] = useState({ userId: "", role: "member" });
   const { error, setError, run } = useAction();
+  const { confirm, dialog } = useConfirm();
 
   const load = useCallback(async () => {
     try {
@@ -25,11 +27,20 @@ function TeamDetail({ api, org, orgMembers, self, teamId, onBack, onChanged }) {
   if (!team) {
     return (
       <section className="org-panel">
-        <div className="org-panel-head"><button className="org-btn org-btn-quiet" onClick={onBack}>Back to teams</button></div>
-        {error ? <p role="alert" className="org-error collab-pad">{error}</p> : <p className="org-empty">Loading</p>}
+        <div className="org-panel-head"><Button variant="ghost" icon="arrow-left" onClick={onBack}>Back to teams</Button></div>
+        {error ? <div className="collab-pad"><Banner tone="danger" action={<Button size="sm" onClick={load}>Retry</Button>}>{error}</Banner></div> : <SkeletonRows rows={3} label="Loading team" />}
       </section>
     );
   }
+
+  const deleteTeam = async () => {
+    const ok = await confirm({ title: `Delete ${team.name}?`, description: "The team is removed from every project it was assigned to. Its members stay in the organization.", confirmLabel: "Delete team" });
+    if (ok) run(async () => { await api.deleteTeam(teamId); await onChanged(); toast.success(`${team.name} was deleted.`); onBack(); });
+  };
+  const removeFromTeam = async (m) => {
+    const ok = await confirm({ title: `Remove ${m.username}?`, description: `${m.username} leaves ${team.name}.`, confirmLabel: "Remove" });
+    if (ok) act(() => api.removeTeamMember(teamId, m.userId), { refreshList: true });
+  };
 
   const admin = isOrgAdmin(org.role);
   const manage = canManageRoster(org.role, team.myRole);
@@ -39,15 +50,15 @@ function TeamDetail({ api, org, orgMembers, self, teamId, onBack, onChanged }) {
   return (
     <section className="org-panel">
       <div className="org-panel-head">
-        <button className="org-btn org-btn-quiet" onClick={onBack}>Back to teams</button>
+        <Button variant="ghost" icon="arrow-left" onClick={onBack}>Back to teams</Button>
         {canManageTeams(org.role) && (
-          <button className="org-btn org-btn-danger" onClick={() => window.confirm(`Delete team ${team.name}? It is removed from every project it was assigned to.`) && run(async () => { await api.deleteTeam(teamId); await onChanged(); onBack(); })}>Delete team</button>
+          <Button variant="danger" icon="trash" onClick={deleteTeam}>Delete team</Button>
         )}
       </div>
       <div className="org-panel-body">
         <div className="org-title">{team.name}</div>
         {team.description && <p className="collab-desc">{team.description}</p>}
-        {error && <p role="alert" className="org-error" style={{ marginTop: 12 }}>{error}</p>}
+        {error && <div style={{ marginTop: 12 }}><Banner tone="danger">{error}</Banner></div>}
       </div>
       {manage && (
         <form className="org-panel-body org-row" onSubmit={(e) => { e.preventDefault(); act(async () => { await api.addTeamMember(teamId, pick.userId, pick.role); setPick({ ...pick, userId: "" }); }, { refreshList: true }); }}>
@@ -63,7 +74,7 @@ function TeamDetail({ api, org, orgMembers, self, teamId, onBack, onChanged }) {
           <button className="org-btn">Add</button>
         </form>
       )}
-      {roster.length === 0 ? <p className="org-empty">No one is on this team yet.</p> : (
+      {roster.length === 0 ? <EmptyState icon="users" title="No one is on this team yet">{manage ? "Add organization members from the list above." : "A team lead or admin can add people."}</EmptyState> : (
         <table className="org-table">
           <thead><tr><th>Name</th><th>Role</th><th /></tr></thead>
           <tbody>
@@ -79,7 +90,7 @@ function TeamDetail({ api, org, orgMembers, self, teamId, onBack, onChanged }) {
                 </td>
                 <td className="actions">
                   {(manage || m.username === self) && (
-                    <button className="org-btn org-btn-quiet org-btn-danger" onClick={() => act(() => api.removeTeamMember(teamId, m.userId), { refreshList: true })}>Remove</button>
+                    <button className="org-btn org-btn-quiet org-btn-danger" onClick={() => removeFromTeam(m)}>Remove</button>
                   )}
                 </td>
               </tr>
@@ -87,6 +98,7 @@ function TeamDetail({ api, org, orgMembers, self, teamId, onBack, onChanged }) {
           </tbody>
         </table>
       )}
+      {dialog}
     </section>
   );
 }
@@ -119,10 +131,10 @@ export default function TeamsPanel({ api, org, orgMembers, self }) {
     <>
       <section className="org-panel">
         <div className="org-panel-head"><span className="org-panel-title">Teams</span></div>
-        {error && <p role="alert" className="org-error collab-pad">{error}</p>}
-        {!loaded ? <p className="org-empty">Loading</p> : items.length === 0 ? (
-          <p className="org-empty">{canManageTeams(org.role) ? "No teams yet. Create one below." : "No teams yet."}</p>
-        ) : (
+        {error && <div className="collab-pad"><Banner tone="danger" action={<Button size="sm" onClick={() => load()}>Retry</Button>}>{error}</Banner></div>}
+        {!loaded && !error ? <SkeletonRows rows={3} label="Loading teams" /> : loaded && items.length === 0 ? (
+          <EmptyState icon="users" title="No teams yet">{canManageTeams(org.role) ? "Teams group people so you can assign them to projects together. Create the first one below." : "An admin can create teams for this organization."}</EmptyState>
+        ) : loaded && (
           <table className="org-table">
             <thead><tr><th>Team</th><th>Members</th><th>Description</th></tr></thead>
             <tbody>
@@ -140,7 +152,7 @@ export default function TeamsPanel({ api, org, orgMembers, self }) {
       </section>
 
       {canManageTeams(org.role) && (
-        <form className="org-panel" onSubmit={(e) => { e.preventDefault(); run(async () => { const t = await api.createTeam(form); setForm({ name: "", description: "" }); await load(); setOpenId(t.id); }); }}>
+        <form className="org-panel" onSubmit={(e) => { e.preventDefault(); run(async () => { const t = await api.createTeam(form); setForm({ name: "", description: "" }); await load(); toast.success(`${t.name} created.`); setOpenId(t.id); }); }}>
           <div className="org-panel-head"><span className="org-panel-title">New team</span></div>
           <div className="org-panel-body">
             <label className="org-field">
@@ -151,7 +163,7 @@ export default function TeamsPanel({ api, org, orgMembers, self }) {
               <span className="org-label">Description (optional)</span>
               <input className="org-input" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} maxLength={500} />
             </label>
-            <button className="org-btn org-btn-primary" disabled={busy}>Create team</button>
+            <Button type="submit" variant="primary" loading={busy}>Create team</Button>
           </div>
         </form>
       )}
