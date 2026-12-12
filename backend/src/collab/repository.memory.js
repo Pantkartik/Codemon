@@ -489,9 +489,12 @@ export function createMemoryCollabRepository() {
 
         // ---- history ----
         // Newest first. `before` is an event id: returns events strictly older.
-        async listEvents({ orgId, projectId, limit, before, bugId }) {
+        async listEvents({ orgId, projectId, limit, before, bugId, prefixes, actorId, since, until }) {
             return events
                 .filter((e) => e.orgId === orgId && e.projectId === projectId && (!before || e.id < before) && (!bugId || e.payload.bugId === bugId))
+                .filter((e) => !prefixes || prefixes.some((p) => e.type.startsWith(p)))
+                .filter((e) => !actorId || e.actorId === actorId)
+                .filter((e) => (!since || new Date(e.createdAt) >= new Date(since)) && (!until || new Date(e.createdAt) < new Date(until)))
                 .sort((a, b) => b.id - a.id)
                 .slice(0, limit)
                 .map((e) => ({ ...e, payload: structuredClone(e.payload) }));

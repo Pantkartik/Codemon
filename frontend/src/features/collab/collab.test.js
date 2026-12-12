@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { canReportBug, canContribute, canCreateProject, canManageProject, canManageRoster, canManageTeams } from "./permissions.js";
 import { describeEvent } from "./events.js";
+import { groupByDay, scheduleOf, eventParams, dayOf } from "./timelineModel.js";
 
 test("ui gating mirrors the backend access rules", () => {
   assert.equal(canCreateProject("owner"), true);
@@ -52,4 +53,22 @@ test("bug history reads as sentences", () => {
   assert.equal(describeEvent({ type: "bug.status_changed", actor: "ada", payload: { ...p, from: "in_progress", to: "resolved" } }), "ada moved bug #3 \u201cCursor jumps\u201d from in progress to resolved");
   assert.equal(describeEvent({ type: "bug.assignment_approved", actor: "ada", payload: { ...p, resolver: "bob" } }), "ada approved bob as resolver of bug #3 \u201cCursor jumps\u201d");
   assert.equal(describeEvent({ type: "bug.commented", actor: "bob", payload: {} }), "bob commented on a bug");
+});
+
+test("timeline groups newest-first events by UTC day and keeps order", () => {
+  const ev = (id, iso) => ({ id, createdAt: iso });
+  const groups = groupByDay([ev(5, "2030-01-02T23:59:59.000Z"), ev(4, "2030-01-02T00:00:00.000Z"), ev(3, "2030-01-01T23:00:00.000Z")]);
+  assert.deepEqual(groups.map((g) => [g.day, g.items.map((e) => e.id)]), [["2030-01-02", [5, 4]], ["2030-01-01", [3]]]);
+  assert.equal(dayOf("2030-01-01T00:00:00.000Z"), "2030-01-01");
+  assert.deepEqual(groupByDay([]), []);
+});
+
+test("schedule orders by due date with undated milestones last", () => {
+  const m = [{ title: "C", dueDate: null }, { title: "B", dueDate: "2030-02-01" }, { title: "A", dueDate: "2030-01-01" }, { title: "Z", dueDate: null }];
+  assert.deepEqual(scheduleOf(m).map((x) => x.title), ["A", "B", "C", "Z"]);
+});
+
+test("timeline filters are sent only when set", () => {
+  assert.deepEqual(eventParams({ category: "all", actorId: "", from: "", to: "" }, { limit: 30 }), { limit: 30 });
+  assert.deepEqual(eventParams({ category: "bugs", actorId: "u1", from: "2030-01-01", to: "2030-01-31" }), { category: "bugs", actorId: "u1", from: "2030-01-01", to: "2030-01-31" });
 });

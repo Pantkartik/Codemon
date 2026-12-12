@@ -5,7 +5,15 @@ import {
     canInOrg, canInProject, canManageTeamRoster, effectiveProjectRole, isOrgAdmin, isProjectRole, isTeamRole
 } from "./access.js";
 import { decodeCursor, pageSize, paginate } from "./cursor.js";
-import { clean, cleanText } from "./text.js";
+import { clean, cleanText, parseDate } from "./text.js";
+
+// Timeline filter groups, as event type prefixes.
+const EVENT_CATEGORIES = {
+    project: ["project."],
+    people: ["member.", "team."],
+    milestones: ["milestone.", "task."],
+    bugs: ["bug."]
+};
 import { createMilestoneUseCases } from "./milestones.js";
 import { createBugUseCases } from "./bugs.js";
 
@@ -385,7 +393,7 @@ export function createCollabService({
         },
 
         // ---- history ----
-        async listProjectEvents(user, orgId, projectId, { limit, before } = {}) {
+        async listProjectEvents(user, orgId, projectId, { limit, before, category, actorId, from, to } = {}) {
             const ctx = await loadProject(user, orgId, projectId);
             allow(ctx, "project:view");
             const size = pageSize(limit);
@@ -394,7 +402,19 @@ export function createCollabService({
                 beforeId = Number(before);
                 if (!Number.isSafeInteger(beforeId) || beforeId < 1) throw badRequest("Invalid cursor.", "bad_cursor");
             }
-            const rows = await repo.listEvents({ orgId, projectId, limit: size + 1, before: beforeId });
+            // Filters narrow what is read; they never widen it, and access was already checked above.
+            let prefixes = null;
+            if (category !== undefined && category !== "" && category !== "all") {
+                prefixes = EVENT_CATEGORIES[category];
+                if (!prefixes) throw badRequest(`Category must be one of ${Object.keys(EVENT_CATEGORIES).join(", ")}.`, "bad_filter");
+            }
+            if (actorId !== undefined && actorId !== "" && (typeof actorId !== "string" || actorId.length > 64)) throw badRequest("Invalid person filter.", "bad_filter");
+            const fromDate = parseDate(from ?? null, "From");
+            const toDate = parseDate(to ?? null, "To");
+            if (fromDate && toDate && fromDate > toDate) throw badRequest("From must not be after To.", "bad_filter");
+            const since = fromDate ? `${fromDate}T00:00:00.000Z` : null;
+            const until = toDate ? new Date(Date.parse(`${toDate}T00:00:00.000Z`) + 86_400_000).toISOString() : null;
+            const rows = await repo.listEvents({ orgId, projectId, limit: size + 1, before: beforeId, prefixes, actorId: actorId || null, since, until });
             return {
                 items: rows.slice(0, size).map((e) => ({
                     id: e.id, type: e.type, actorId: e.actorId, actor: e.actorName, payload: e.payload, createdAt: e.createdAt

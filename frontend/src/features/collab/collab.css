@@ -78,3 +78,14 @@
 .collab-pop li button[data-unread="true"] { box-shadow: inset 2px 0 0 var(--org-accent); }
 
 .collab-textarea { display: block; width: 100%; box-sizing: border-box; resize: vertical; }
+
+.collab-schedule { list-style: none; margin: 0; padding: 0; }
+.collab-schedule li { display: grid; grid-template-columns: 110px 1fr auto; gap: 12px; padding: 10px 16px; border-top: 1px solid var(--org-line); align-items: baseline; }
+.collab-schedule li:first-child { border-top: 0; }
+.collab-schedule-date { color: var(--org-muted); font-variant-numeric: tabular-nums; font-size: 13px; }
+.collab-schedule li[data-state="overdue"] .collab-schedule-date { color: #e5a06b; }
+.collab-schedule li[data-state="closed"] .collab-schedule-title { color: var(--org-muted); }
+.collab-filters { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
+.collab-filters label { display: flex; flex-direction: column; gap: 4px; min-width: 140px; }
+.collab-day-head { padding: 8px 16px; border-top: 1px solid var(--org-line); background: rgba(255,255,255,0.02); font-size: 12px; font-weight: 600; letter-spacing: .04em; }
+.collab-day-head span { color: var(--org-muted); font-weight: 400; }
