@@ -7,6 +7,9 @@ export const canManageRoster = (orgRole, teamRole) => isOrgAdmin(orgRole) || tea
 // Org admins arrive from the server already as "lead", so the project role is all the UI needs.
 export const canManageProject = (projectRole) => projectRole === "lead";
 
+// Leads plan milestones; contributors and leads keep checklists up to date.
+export const canContribute = (projectRole) => projectRole === "lead" || projectRole === "contributor";
+
 export const PROJECT_ROLES = ["lead", "contributor", "viewer"];
 export const TEAM_ASSIGNMENT_ROLES = ["contributor", "viewer"];
 export const TEAM_ROLES = ["lead", "member"];

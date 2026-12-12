@@ -20,7 +20,7 @@ export function createCollabRouter({ service, requireAuth, limits = {}, isValidI
     const userKey = (scope) => (req) => `${scope}:${req.authUser.userId}`;
     const me = (req) => ({ userId: req.authUser.userId, username: req.authUser.username });
 
-    for (const name of ["orgId", "projectId", "teamId", "userId"]) router.param(name, idParam(isValidId));
+    for (const name of ["orgId", "projectId", "teamId", "userId", "milestoneId", "taskId"]) router.param(name, idParam(isValidId));
     router.use("/:orgId/projects", requireAuth);
     router.use("/:orgId/teams", requireAuth);
     // Every write endpoint shares one per-user budget; creation has a tighter hourly one on top.
@@ -70,6 +70,23 @@ export function createCollabRouter({ service, requireAuth, limits = {}, isValidI
         handler((req) => service.setTeamAssignmentRole(me(req), p(req).orgId, p(req).projectId, p(req).teamId, req.body?.role)));
     router.delete("/:orgId/projects/:projectId/teams/:teamId",
         handler((req) => service.unassignTeam(me(req), p(req).orgId, p(req).projectId, p(req).teamId)));
+
+    // ---- milestones ----
+    const m = "/:orgId/projects/:projectId/milestones";
+    router.get(m, handler((req) => service.listMilestones(me(req), p(req).orgId, p(req).projectId, req.query)));
+    router.post(m, handler((req, res) => { res.status(201); return service.createMilestone(me(req), p(req).orgId, p(req).projectId, req.body); }));
+    router.get(`${m}/:milestoneId`, handler((req) => service.getMilestone(me(req), p(req).orgId, p(req).projectId, p(req).milestoneId)));
+    router.patch(`${m}/:milestoneId`, handler((req) => service.updateMilestone(me(req), p(req).orgId, p(req).projectId, p(req).milestoneId, req.body)));
+    router.delete(`${m}/:milestoneId`, handler((req) => service.deleteMilestone(me(req), p(req).orgId, p(req).projectId, p(req).milestoneId)));
+    router.post(`${m}/:milestoneId/close`, handler((req) => service.closeMilestone(me(req), p(req).orgId, p(req).projectId, p(req).milestoneId)));
+    router.post(`${m}/:milestoneId/reopen`, handler((req) => service.reopenMilestone(me(req), p(req).orgId, p(req).projectId, p(req).milestoneId)));
+    router.get(`${m}/:milestoneId/tasks`, handler((req) => service.listTasks(me(req), p(req).orgId, p(req).projectId, p(req).milestoneId)));
+    router.post(`${m}/:milestoneId/tasks`,
+        handler((req, res) => { res.status(201); return service.addTask(me(req), p(req).orgId, p(req).projectId, p(req).milestoneId, req.body); }));
+    router.patch(`${m}/:milestoneId/tasks/:taskId`,
+        handler((req) => service.updateTask(me(req), p(req).orgId, p(req).projectId, p(req).milestoneId, p(req).taskId, req.body)));
+    router.delete(`${m}/:milestoneId/tasks/:taskId`,
+        handler((req) => service.deleteTask(me(req), p(req).orgId, p(req).projectId, p(req).milestoneId, p(req).taskId)));
 
     router.use(errorHandler("collab router"));
     return router;

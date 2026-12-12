@@ -74,3 +74,34 @@ test("schema: deleting an organization removes its projects, teams and history",
         assert.equal(rows[0].n, 0, table);
     }
 });
+
+test("schema: milestones and tasks cannot cross organizations, and state checks hold", { skip }, async () => {
+    const { pool, repo, a, b, alice, project } = await twoOrgs();
+    const milestone = await repo.createMilestone({ orgId: a.id, projectId: project.id, title: "Schema milestone", description: "", createdBy: alice.userId });
+    // A milestone claiming organization B for a project of organization A.
+    await assert.rejects(pool.query("insert into milestones (project_id, org_id, title) values ($1, $2, 'Crossed over')", [project.id, b.id]), /foreign key/);
+    // A task claiming organization B for a milestone of organization A.
+    await assert.rejects(pool.query("insert into milestone_tasks (milestone_id, org_id, title) values ($1, $2, 'Crossed task')", [milestone.id, b.id]), /foreign key/);
+    // Through the repository: the same ids under the wrong organization or project find nothing.
+    assert.equal(await repo.getMilestone(b.id, project.id, milestone.id), null);
+    assert.equal(await repo.createTask({ orgId: b.id, projectId: project.id, milestoneId: milestone.id, title: "Nope", createdBy: alice.userId }), null);
+    // State checks.
+    await assert.rejects(pool.query("update milestones set status = 'closed' where id = $1", [milestone.id]), /check/);
+    await assert.rejects(pool.query("update milestones set status = 'paused' where id = $1", [milestone.id]), /check/);
+    const task = await repo.createTask({ orgId: a.id, projectId: project.id, milestoneId: milestone.id, title: "Real task", createdBy: alice.userId });
+    await assert.rejects(pool.query("update milestone_tasks set done = true where id = $1", [task.id]), /check/);
+    // Dates keep their calendar value exactly.
+    await pool.query("update milestones set due_date = '2026-03-14' where id = $1", [milestone.id]);
+    assert.equal((await repo.getMilestone(a.id, project.id, milestone.id)).dueDate, "2026-03-14");
+});
+
+test("schema: deleting a project's milestone or the organization removes tasks", { skip }, async () => {
+    const { pool, repo, service, a, alice, project } = await twoOrgs();
+    const m = await repo.createMilestone({ orgId: a.id, projectId: project.id, title: "Cascade milestone", description: "", createdBy: alice.userId });
+    await repo.createTask({ orgId: a.id, projectId: project.id, milestoneId: m.id, title: "Cascade task", createdBy: alice.userId });
+    await service.deleteOrg(alice, a.id);
+    for (const table of ["milestones", "milestone_tasks"]) {
+        const { rows } = await pool.query(`select count(*)::int n from ${table} where org_id = $1`, [a.id]);
+        assert.equal(rows[0].n, 0, table);
+    }
+});

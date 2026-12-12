@@ -5,19 +5,12 @@ import {
     canInOrg, canInProject, canManageTeamRoster, effectiveProjectRole, isOrgAdmin, isProjectRole, isTeamRole
 } from "./access.js";
 import { decodeCursor, pageSize, paginate } from "./cursor.js";
+import { clean, cleanText } from "./text.js";
+import { createMilestoneUseCases } from "./milestones.js";
 
 const TEAM_NAME = /^[\p{L}\p{N} ._-]{2,48}$/u;
 const PROJECT_NAME = /^[^\p{C}]{3,64}$/u;
 const PROJECT_KEY = /^[A-Z][A-Z0-9]{1,5}$/;
-// Control and format characters (zero-width, bidi overrides) except ordinary whitespace.
-const HIDDEN_CHARS = /[^\P{C}\n\r\t]/gu;
-
-const clean = (value) => String(value ?? "").trim().replace(/\s+/g, " ");
-const cleanText = (value, max, label) => {
-    const text = String(value ?? "").replace(HIDDEN_CHARS, "").trim();
-    if (text.length > max) throw badRequest(`${label} must be at most ${max} characters.`);
-    return text;
-};
 const missingTeam = () => notFound("Team not found.");
 const missingProject = () => notFound("Project not found.");
 
@@ -37,7 +30,8 @@ const missingProject = () => notFound("Project not found.");
  */
 export function createCollabService({
     repo, getOrgMembership, orgEvents, now = () => new Date(),
-    projectLimit = PROJECT_LIMIT_PER_ORG, teamLimit = TEAM_LIMIT_PER_ORG
+    projectLimit = PROJECT_LIMIT_PER_ORG, teamLimit = TEAM_LIMIT_PER_ORG,
+    milestoneLimits = {}
 }) {
     const guard = (label) => (payload) => repo[label](payload.orgId, payload.userId).catch((e) => console.error(`collab cleanup failed: ${e.message}`));
     orgEvents?.on("member-removed", guard("purgeUser"));
@@ -105,7 +99,10 @@ export function createCollabService({
         return out;
     }
 
+    const milestoneCases = createMilestoneUseCases({ repo, loadProject, allow, writable, actorOf, now, limits: milestoneLimits });
+
     return {
+        ...milestoneCases,
         // =========================== teams ===========================
         async createTeam(user, orgId, { name, description } = {}) {
             await requireOrgPermission(user, orgId, "teams:create");
