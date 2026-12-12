@@ -38,7 +38,10 @@ export const PROJECT_PERMISSIONS = Object.freeze({
     "project:edit": [LEAD],
     "project:archive": [LEAD],
     "project:members": [LEAD],
-    "project:teams": [LEAD]
+    "project:teams": [LEAD],
+    // Milestones: leads plan them; contributors keep their checklists up to date.
+    "milestone:manage": [LEAD],
+    "milestone:contribute": [LEAD, CONTRIBUTOR]
 });
 
 export const isProjectRole = (value) => Object.hasOwn(PROJECT_RANK, value);

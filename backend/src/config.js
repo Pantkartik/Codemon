@@ -22,3 +22,5 @@ export const PROJECT_LIMIT_PER_ORG = int(process.env.PROJECT_LIMIT_PER_ORG, 200)
 export const TEAM_LIMIT_PER_ORG = int(process.env.TEAM_LIMIT_PER_ORG, 50);
 export const PAGE_SIZE_DEFAULT = 25;
 export const PAGE_SIZE_MAX = 100;
+export const MILESTONE_LIMIT_PER_PROJECT = int(process.env.MILESTONE_LIMIT_PER_PROJECT, 100);
+export const TASK_LIMIT_PER_MILESTONE = int(process.env.TASK_LIMIT_PER_MILESTONE, 100);

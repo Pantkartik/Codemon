@@ -12,6 +12,15 @@ const project = (r) => r && {
     id: r.id, orgId: r.org_id, key: r.key, name: r.name, description: r.description, status: r.status,
     createdBy: r.created_by, createdAt: r.created_at, archivedAt: r.archived_at
 };
+const milestone = (r) => r && {
+    id: r.id, orgId: r.org_id, projectId: r.project_id, title: r.title, description: r.description, dueDate: r.due_date,
+    status: r.status, createdBy: r.created_by, createdAt: r.created_at, closedAt: r.closed_at,
+    taskTotal: r.task_total ?? 0, taskDone: r.task_done ?? 0
+};
+const task = (r) => r && {
+    id: r.id, orgId: r.org_id, milestoneId: r.milestone_id, title: r.title, done: r.done, doneAt: r.done_at,
+    doneBy: r.done_by, createdBy: r.created_by, createdAt: r.created_at
+};
 const access = (r) => r && { project: project(r), directRole: r.direct_role, teamRoles: r.team_roles ?? [] };
 const teamMember = (r) => ({ teamId: r.team_id, orgId: r.org_id, userId: r.user_id, username: r.username, role: r.role, addedAt: r.added_at });
 const projectMember = (r) => ({ projectId: r.project_id, orgId: r.org_id, userId: r.user_id, username: r.username, role: r.role, addedAt: r.added_at });
@@ -30,6 +39,13 @@ const accessSelect = (userParam) => `
                    join team_members tm on tm.team_id = pt.team_id
                   where pt.project_id = p.id and tm.user_id = ${userParam}) as team_roles
       from projects p`;
+
+// due_date is cast to text so a calendar date stays "2026-03-14" and never passes through a JS Date and a time zone.
+const MILESTONE_SELECT = `select m.id, m.org_id, m.project_id, m.title, m.description, m.due_date::text as due_date, m.status,
+           m.created_by, m.created_at, m.closed_at,
+           (select count(*)::int from milestone_tasks t where t.milestone_id = m.id) as task_total,
+           (select count(*)::int from milestone_tasks t where t.milestone_id = m.id and t.done) as task_done
+      from milestones m`;
 
 async function logEvent(c, orgId, projectId, event) {
     if (!event) return;
@@ -246,6 +262,114 @@ export function createPgCollabRepository(db = getPool()) {
         async unassignTeam({ orgId, projectId, teamId, event }) {
             return tx(async (c) => {
                 const r = await c.query("delete from project_teams where org_id = $1 and project_id = $2 and team_id = $3", [orgId, projectId, teamId]);
+                if (r.rowCount) await logEvent(c, orgId, projectId, event);
+                return r.rowCount === 1;
+            });
+        },
+
+        // ---- milestones ----
+        countMilestones: async (orgId, projectId) =>
+            (await q("select count(*)::int as n from milestones where org_id = $1 and project_id = $2", [orgId, projectId])).rows[0].n,
+        async createMilestone({ orgId, projectId, title, description, dueDate, createdBy, event }) {
+            return tx(async (c) => {
+                const { rows } = await c.query(
+                    "insert into milestones (org_id, project_id, title, description, due_date, created_by) values ($1, $2, $3, $4, $5, $6) returning id",
+                    [orgId, projectId, title, description, dueDate ?? null, createdBy]);
+                await logEvent(c, orgId, projectId, event && { ...event, payload: { ...event.payload, milestoneId: rows[0].id } });
+                return milestone((await c.query(`${MILESTONE_SELECT} where m.id = $1`, [rows[0].id])).rows[0]);
+            });
+        },
+        getMilestone: async (orgId, projectId, milestoneId) =>
+            milestone((await q(`${MILESTONE_SELECT} where m.org_id = $1 and m.project_id = $2 and m.id = $3`, [orgId, projectId, milestoneId])).rows[0]) ?? null,
+        async listMilestones({ orgId, projectId, status, limit, after }) {
+            const { rows } = await q(
+                `select * from (${MILESTONE_SELECT} where m.org_id = $1 and m.project_id = $2) m
+                  where ($3::text is null or m.status = $3)
+                    and ($4::timestamptz is null or (m.created_at, m.id) < ($4, $5::uuid))
+                  order by m.created_at desc, m.id desc limit $6`,
+                [orgId, projectId, status ?? null, after?.createdAt ?? null, after?.id ?? null, limit]);
+            return rows.map(milestone);
+        },
+        // patch.dueDate: undefined leaves it alone, null clears it.
+        async updateMilestone({ orgId, projectId, milestoneId, patch, event }) {
+            return tx(async (c) => {
+                const r = await c.query(
+                    `update milestones set title = coalesce($4, title), description = coalesce($5, description),
+                            due_date = case when $6::boolean then $7::date else due_date end
+                      where org_id = $1 and project_id = $2 and id = $3 returning id`,
+                    [orgId, projectId, milestoneId, patch.title ?? null, patch.description ?? null, patch.dueDate !== undefined, patch.dueDate ?? null]);
+                if (!r.rowCount) return null;
+                await logEvent(c, orgId, projectId, event);
+                return milestone((await c.query(`${MILESTONE_SELECT} where m.id = $1`, [milestoneId])).rows[0]);
+            });
+        },
+        async setMilestoneStatus({ orgId, projectId, milestoneId, status, now, event }) {
+            return tx(async (c) => {
+                const r = await c.query(
+                    "update milestones set status = $4, closed_at = $5 where org_id = $1 and project_id = $2 and id = $3 returning id",
+                    [orgId, projectId, milestoneId, status, status === "closed" ? now : null]);
+                if (!r.rowCount) return null;
+                await logEvent(c, orgId, projectId, event);
+                return milestone((await c.query(`${MILESTONE_SELECT} where m.id = $1`, [milestoneId])).rows[0]);
+            });
+        },
+        async deleteMilestone({ orgId, projectId, milestoneId, event }) {
+            return tx(async (c) => {
+                const r = await c.query("delete from milestones where org_id = $1 and project_id = $2 and id = $3", [orgId, projectId, milestoneId]);
+                if (r.rowCount) await logEvent(c, orgId, projectId, event);
+                return r.rowCount === 1;
+            });
+        },
+
+        // ---- milestone tasks (always reached through their milestone, so project and org scoping hold) ----
+        countTasks: async (orgId, milestoneId) =>
+            (await q("select count(*)::int as n from milestone_tasks where org_id = $1 and milestone_id = $2", [orgId, milestoneId])).rows[0].n,
+        async listTasks(orgId, projectId, milestoneId) {
+            const { rows } = await q(
+                `select t.* from milestone_tasks t join milestones m on m.id = t.milestone_id and m.org_id = t.org_id
+                  where t.org_id = $1 and m.project_id = $2 and t.milestone_id = $3 order by t.created_at, t.id`, [orgId, projectId, milestoneId]);
+            return rows.map(task);
+        },
+        async createTask({ orgId, projectId, milestoneId, title, createdBy, event }) {
+            return tx(async (c) => {
+                const { rows } = await c.query(
+                    `insert into milestone_tasks (milestone_id, org_id, title, created_by)
+                     select m.id, m.org_id, $4, $5 from milestones m where m.org_id = $1 and m.project_id = $2 and m.id = $3 returning *`,
+                    [orgId, projectId, milestoneId, title, createdBy]);
+                if (!rows[0]) return null;
+                await logEvent(c, orgId, projectId, event);
+                return task(rows[0]);
+            });
+        },
+        async getTask(orgId, projectId, milestoneId, taskId) {
+            const { rows } = await q(
+                `select t.* from milestone_tasks t join milestones m on m.id = t.milestone_id and m.org_id = t.org_id
+                  where t.org_id = $1 and m.project_id = $2 and t.milestone_id = $3 and t.id = $4`, [orgId, projectId, milestoneId, taskId]);
+            return task(rows[0]) ?? null;
+        },
+        async updateTask({ orgId, projectId, milestoneId, taskId, patch, userId, now, event }) {
+            return tx(async (c) => {
+                const { rows } = await c.query(
+                    `update milestone_tasks t set
+                            title = coalesce($5, t.title),
+                            done = coalesce($6::boolean, t.done),
+                            done_at = case when $6::boolean is null then t.done_at when $6 then $7::timestamptz else null end,
+                            done_by = case when $6::boolean is null then t.done_by when $6 then $8::uuid else null end
+                      from milestones m
+                     where t.org_id = $1 and m.id = t.milestone_id and m.org_id = t.org_id and m.project_id = $2
+                       and t.milestone_id = $3 and t.id = $4 returning t.*`,
+                    [orgId, projectId, milestoneId, taskId, patch.title ?? null, patch.done ?? null, now, userId]);
+                if (!rows[0]) return null;
+                await logEvent(c, orgId, projectId, event);
+                return task(rows[0]);
+            });
+        },
+        async deleteTask({ orgId, projectId, milestoneId, taskId, event }) {
+            return tx(async (c) => {
+                const r = await c.query(
+                    `delete from milestone_tasks t using milestones m
+                      where t.org_id = $1 and m.id = t.milestone_id and m.org_id = t.org_id and m.project_id = $2
+                        and t.milestone_id = $3 and t.id = $4`, [orgId, projectId, milestoneId, taskId]);
                 if (r.rowCount) await logEvent(c, orgId, projectId, event);
                 return r.rowCount === 1;
             });

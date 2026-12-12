@@ -138,3 +138,32 @@ test("project and team creation have a tighter hourly limit", async () => {
     assert.equal((await call("alice", "POST", `/${org.id}/projects`, { name: "Project 9", key: "K9" })).status, 429);
     ctx.close();
 });
+
+test("milestone routes: lead plans, contributor ticks tasks, viewer reads, spoofed ids are ignored", async () => {
+    const ctx = await boot();
+    const { call } = ctx;
+    const org = await seed(ctx);
+    await ctx.base.service.addMember({ userId: "u-alice", username: "alice" }, org.id, "eve");
+    const pid = (await call("alice", "POST", `/${org.id}/projects`, { name: "Milestone host", key: "MSH" })).body.id;
+    await call("alice", "POST", `/${org.id}/projects/${pid}/members`, { userId: "u-bob", role: "contributor" });
+    await call("alice", "POST", `/${org.id}/projects/${pid}/members`, { userId: "u-eve", role: "viewer" });
+    const base = `/${org.id}/projects/${pid}/milestones`;
+
+    const created = await call("alice", "POST", base, { title: "Beta", dueDate: "2026-12-01", createdBy: "u-eve" });
+    assert.equal(created.status, 201);
+    const mid = created.body.id;
+    assert.equal((await call("bob", "POST", base, { title: "Bob plans" })).status, 403);
+    assert.equal((await call("bob", "POST", `${base}/${mid}/tasks`, { title: "Write docs" })).status, 201);
+    const tid = (await call("bob", "GET", `${base}/${mid}/tasks`)).body[0].id;
+    assert.equal((await call("bob", "PATCH", `${base}/${mid}/tasks/${tid}`, { done: true })).body.done, true);
+    assert.equal((await call("eve", "PATCH", `${base}/${mid}/tasks/${tid}`, { done: false })).status, 403);
+    assert.equal((await call("eve", "GET", `${base}/${mid}`)).body.progress.percent, 100);
+    assert.equal((await call("alice", "POST", `${base}/${mid}/close`)).body.status, "closed");
+    assert.equal((await call("bob", "POST", `${base}/${mid}/tasks`, { title: "Too late" })).body.code, "milestone_closed");
+    assert.equal((await call("alice", "DELETE", `${base}/${mid}`)).status, 200);
+    assert.equal((await call("alice", "GET", `${base}/${mid}`)).status, 404);
+    assert.equal((await call("alice", "GET", `${base}/bad%20id`)).status, 404);
+    assert.equal((await call(null, "GET", base)).status, 401);
+    assert.equal((await call("alice", "POST", base, { title: "Bad date", dueDate: "2026-13-40" })).status, 400);
+    ctx.close();
+});

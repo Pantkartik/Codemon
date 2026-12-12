@@ -27,3 +27,16 @@
 .collab-activity li { display: flex; justify-content: space-between; gap: 16px; padding: 10px 16px; border-top: 1px solid var(--org-line); }
 .collab-activity li:first-child { border-top: 0; }
 .collab-activity time { color: var(--org-muted); font-size: 12px; white-space: nowrap; }
+
+.collab-date { flex: 0 0 160px; color-scheme: dark; }
+.collab-milestones { list-style: none; margin: 0; padding: 0; }
+.collab-milestones > li { padding: 14px 16px; border-top: 1px solid var(--org-line); }
+.collab-milestones > li:first-child { border-top: 0; }
+.collab-milestone-head { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.collab-progress { height: 4px; background: var(--org-line); border-radius: 2px; overflow: hidden; }
+.collab-progress > span { display: block; height: 100%; background: var(--org-accent); }
+.collab-tasks { margin-top: 12px; }
+.collab-tasks ul { list-style: none; margin: 0 0 10px; padding: 0; }
+.collab-tasks li { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 0; }
+.collab-tasks label { display: flex; gap: 8px; align-items: center; cursor: pointer; }
+.collab-done { color: var(--org-muted); text-decoration: line-through; }

@@ -18,6 +18,16 @@ export function describeEvent(e) {
     case "team.unassigned": return p.reason === "team_deleted"
       ? `Team ${p.teamName} was deleted and removed from the project`
       : `${who(e)} removed team ${p.teamName}`;
+    case "milestone.created": return `${who(e)} created milestone ${p.milestoneTitle}`;
+    case "milestone.updated": return `${who(e)} edited milestone ${p.milestoneTitle}`;
+    case "milestone.closed": return `${who(e)} closed milestone ${p.milestoneTitle} at ${p.progress ?? 0}%`;
+    case "milestone.reopened": return `${who(e)} reopened milestone ${p.milestoneTitle}`;
+    case "milestone.deleted": return `${who(e)} deleted milestone ${p.milestoneTitle}`;
+    case "task.added": return `${who(e)} added task "${p.taskTitle}" to ${p.milestoneTitle}`;
+    case "task.completed": return `${who(e)} completed task "${p.taskTitle}" in ${p.milestoneTitle}`;
+    case "task.reopened": return `${who(e)} reopened task "${p.taskTitle}" in ${p.milestoneTitle}`;
+    case "task.renamed": return `${who(e)} renamed a task in ${p.milestoneTitle} to "${p.taskTitle}"`;
+    case "task.removed": return `${who(e)} removed task "${p.taskTitle}" from ${p.milestoneTitle}`;
     default: return e.type;
   }
 }
