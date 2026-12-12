@@ -1,10 +1,11 @@
 import express from "express";
-import mongoose from "mongoose";
+import { isDatabaseUnavailable } from "../db/pool.js";
 import { APP_URL } from "../config.js";
 import { AppError, badRequest, notFound } from "./errors.js";
 import { createRateLimiter } from "../rateLimit.js";
 
 const MINUTE = 60_000;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Express 4 does not catch async rejections; this adapter does.
 const handler = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).then(
@@ -19,7 +20,7 @@ const idParam = (isValidId) => (_req, _res, next, value) => (isValidId(value) ? 
  * Mounts under /api/orgs. `requireAuth` must set req.authUser = { userId, username }.
  * Rate limits are the brute-force defence for org codes and invite tokens.
  */
-export function createOrgRouter({ service, requireAuth, limits = {}, isValidId = (v) => mongoose.isValidObjectId(v) }) {
+export function createOrgRouter({ service, requireAuth, limits = {}, isValidId = (v) => UUID.test(v) }) {
     const router = express.Router();
     const ip = (req) => req.ip || "unknown";
     const joinLimiter = createRateLimiter({ windowMs: 15 * MINUTE, max: limits.join ?? 10 });
@@ -73,6 +74,7 @@ export function createOrgRouter({ service, requireAuth, limits = {}, isValidId =
     // eslint-disable-next-line no-unused-vars
     router.use((error, _req, res, _next) => {
         if (error instanceof AppError) return res.status(error.status).json({ code: error.code, message: error.message });
+        if (isDatabaseUnavailable(error)) return res.status(503).json({ code: "unavailable", message: "The database is unavailable. Try again shortly." });
         console.error("org router error", error);
         return res.status(500).json({ code: "internal", message: "Something went wrong." });
     });
