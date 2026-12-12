@@ -192,7 +192,7 @@ function App() {
   const yBlame = useMemo(() => ydoc.getMap("blame"), [ydoc]);
   const yHistory = useMemo(() => ydoc.getMap("history"), [ydoc]);
   const [editorInstance, setEditorInstance] = useState(null);
-  useRemoteCursorStyles(awarenessState, editorInstance);
+  useRemoteCursorStyles(awarenessState, editorInstance, username);
 
   const completeAuthentication = (data) => {
     accessTokenRef.current = data.accessToken;
