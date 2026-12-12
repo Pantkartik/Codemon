@@ -3,6 +3,7 @@ import "./orgs.css";
 import { createOrgApi } from "./api";
 import OrgDetail from "./OrgDetail";
 import { Banner, Button, EmptyState, Field, Icon, SkeletonRows, ThemeToggle, toast } from "../../ui";
+import NotificationsBell from "../collab/NotificationsBell";
 
 /**
  * Organizations home: list, create, join by code, and consume invite links.
@@ -12,6 +13,7 @@ export default function OrgsView({ getToken, username, inviteToken, onInviteCons
   const api = useMemo(() => createOrgApi(getToken), [getToken]);
   const [orgs, setOrgs] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
+  const [focus, setFocus] = useState(null);
   const [name, setName] = useState("");
   const [code, setCode] = useState("");
   const [error, setError] = useState("");
@@ -89,6 +91,7 @@ export default function OrgsView({ getToken, username, inviteToken, onInviteCons
             <p className="org-sub">Signed in as {username}</p>
           </div>
           <div className="org-row" style={{ alignItems: "center" }}>
+            <NotificationsBell getToken={getToken} onOpen={(n) => { setFocus({ projectId: n.projectId, bugId: n.bugId, at: Date.now() }); setSelectedId(n.orgId); }} />
             <ThemeToggle />
             <Button icon="arrow-left" onClick={onBack}>Back to lobby</Button>
           </div>
@@ -146,7 +149,8 @@ export default function OrgsView({ getToken, username, inviteToken, onInviteCons
           <section>
             {selected ? (
               <OrgDetail
-                key={selected.id}
+                key={`${selected.id}:${focus?.at ?? 0}`}
+                focus={focus?.projectId && orgs.some((o) => o.id === selectedId) ? focus : null}
                 api={api}
                 getToken={getToken}
                 org={selected}

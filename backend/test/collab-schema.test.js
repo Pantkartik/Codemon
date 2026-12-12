@@ -105,3 +105,69 @@ test("schema: deleting a project's milestone or the organization removes tasks",
         assert.equal(rows[0].n, 0, table);
     }
 });
+
+async function bugWorld() {
+    const w = await twoOrgs();
+    const bugFields = { title: "Schema test bug", type: "crash", severity: "high", priority: "medium", steps: "s", expected: "e", actual: "a", environment: "", codeRef: "" };
+    const file = (extra = {}) => w.repo.createBug({
+        orgId: w.a.id, projectId: w.project.id, fields: { ...bugFields, ...extra }, reporterId: w.alice.userId,
+        event: { type: "bug.reported", actorId: w.alice.userId, payload: {} }
+    });
+    return { ...w, file };
+}
+
+test("schema: concurrent bug reports get gap-free, unique numbers", { skip }, async () => {
+    const { file, pool, project } = await bugWorld();
+    const bugs = await Promise.all(Array.from({ length: 25 }, () => file()));
+    assert.deepEqual(bugs.map((b) => b.number).sort((x, y) => x - y), Array.from({ length: 25 }, (_, i) => i + 1));
+    const { rows } = await pool.query("select bug_seq from projects where id = $1", [project.id]);
+    assert.equal(rows[0].bug_seq, 25);
+    await assert.rejects(pool.query("update bugs set number = 1 where project_id = $1 and number = 2", [project.id]), /bugs_project_id_number_key/);
+});
+
+test("schema: a bug cannot reference another project's milestone, and deleting a milestone only unlinks", { skip }, async () => {
+    const { pool, repo, a, alice, project, file } = await bugWorld();
+    const sibling = await repo.createProject({ orgId: a.id, key: "SIB", name: "Sibling project", description: "", createdBy: alice.userId });
+    const foreign = await repo.createMilestone({ orgId: a.id, projectId: sibling.id, title: "Sibling milestone", description: "", createdBy: alice.userId });
+    const own = await repo.createMilestone({ orgId: a.id, projectId: project.id, title: "Own milestone", description: "", createdBy: alice.userId });
+    const bug = await file();
+    // Straight SQL cannot link it either: the key is (milestone, project, org).
+    await assert.rejects(pool.query("update bugs set milestone_id = $2 where id = $1", [bug.id, foreign.id]), /foreign key/);
+    assert.equal(await repo.updateBug({ orgId: a.id, projectId: project.id, bugId: bug.id, patch: { milestoneId: foreign.id }, event: null }), "bad_milestone");
+    await repo.updateBug({ orgId: a.id, projectId: project.id, bugId: bug.id, patch: { milestoneId: own.id }, event: null });
+    await repo.deleteMilestone({ orgId: a.id, projectId: project.id, milestoneId: own.id, event: null });
+    const { rows } = await pool.query("select milestone_id, project_id, org_id from bugs where id = $1", [bug.id]);
+    assert.deepEqual([rows[0].milestone_id, rows[0].project_id, rows[0].org_id], [null, project.id, a.id]);
+});
+
+test("schema: bug comments, requests and notifications cannot cross organizations; checks hold", { skip }, async () => {
+    const { pool, repo, b, a, alice, project, file } = await bugWorld();
+    const bug = await file();
+    await assert.rejects(pool.query("insert into bug_comments (bug_id, org_id, body) values ($1, $2, 'x')", [bug.id, b.id]), /foreign key/);
+    await assert.rejects(pool.query("insert into bug_assignment_requests (bug_id, org_id, requester_id) values ($1, $2, $3)", [bug.id, b.id, alice.userId]), /foreign key/);
+    await assert.rejects(pool.query("insert into notifications (user_id, org_id, bug_id, type) values ($1, $2, $3, 'mention')", [alice.userId, b.id, bug.id]), /foreign key/);
+    // One pending request per person per bug, decided ones do not count, and the status/date pair is consistent.
+    const first = await repo.createRequest({ orgId: a.id, projectId: project.id, bugId: bug.id, requesterId: alice.userId, message: "", event: null });
+    assert.equal(await repo.createRequest({ orgId: a.id, projectId: project.id, bugId: bug.id, requesterId: alice.userId, message: "", event: null }), "exists");
+    await assert.rejects(pool.query("update bug_assignment_requests set status = 'approved' where id = $1", [first.id]), /check/);
+    await repo.decideRequest({ orgId: a.id, projectId: project.id, bugId: bug.id, requestId: first.id, decision: "rejected", decidedBy: alice.userId, now: new Date(), event: null, notification: null });
+    assert.equal((await repo.createRequest({ orgId: a.id, projectId: project.id, bugId: bug.id, requesterId: alice.userId, message: "", event: null })).status, "pending");
+    for (const bad of [{ type: "cosmetic" }, { severity: "meh" }, { status: "done" }, { priority: "asap" }, { title: "tiny" }]) {
+        const [col, val] = Object.entries(bad)[0];
+        await assert.rejects(pool.query(`update bugs set ${col} = $2 where id = $1`, [bug.id, val]), /check/);
+    }
+    // The tester role is accepted, an invented one is not.
+    await pool.query("update project_members set role = 'tester' where project_id = $1", [project.id]);
+    await assert.rejects(pool.query("update project_members set role = 'hacker' where project_id = $1", [project.id]), /check/);
+});
+
+test("schema: deleting a project's organization removes bugs, comments, requests and notifications", { skip }, async () => {
+    const { pool, repo, service, a, alice, project, file } = await bugWorld();
+    const bug = await file();
+    await repo.addComment({ orgId: a.id, projectId: project.id, bugId: bug.id, authorId: alice.userId, body: "hi", notifications: [{ userId: alice.userId, type: "mention" }], event: null });
+    await service.deleteOrg(alice, a.id);
+    for (const table of ["bugs", "bug_comments", "notifications", "bug_assignment_requests"]) {
+        const { rows } = await pool.query(`select count(*)::int n from ${table} where org_id = $1`, [a.id]);
+        assert.equal(rows[0].n, 0, table);
+    }
+});

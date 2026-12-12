@@ -5,12 +5,12 @@ import { useAction } from "./useAction";
 import ProjectDetail from "./ProjectDetail";
 import { Button, EmptyState, SkeletonRows, Banner, toast } from "../../ui";
 
-export default function ProjectsPanel({ api, org, orgMembers }) {
+export default function ProjectsPanel({ api, org, orgMembers, focus }) {
   const [status, setStatus] = useState("active");
   const [items, setItems] = useState([]);
   const [cursor, setCursor] = useState(null);
   const [loaded, setLoaded] = useState(false);
-  const [openId, setOpenId] = useState(null);
+  const [openId, setOpenId] = useState(focus?.projectId ?? null);
   const [form, setForm] = useState({ name: "", key: "", description: "" });
   const { error, setError, busy, run } = useAction();
 
@@ -39,7 +39,7 @@ export default function ProjectsPanel({ api, org, orgMembers }) {
   };
 
   if (openId) {
-    return <ProjectDetail api={api} org={org} orgMembers={orgMembers} projectId={openId} onBack={() => { setOpenId(null); load(); }} />;
+    return <ProjectDetail api={api} org={org} orgMembers={orgMembers} projectId={openId} initialBugId={openId === focus?.projectId ? focus.bugId : null} onBack={() => { setOpenId(null); load(); }} />;
   }
 
   return (

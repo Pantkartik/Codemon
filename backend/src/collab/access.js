@@ -13,15 +13,16 @@
 //      "lead": leadership is a named, accountable person, not a group.
 
 export const ORG_ROLES = Object.freeze({ OWNER: "owner", ADMIN: "admin", MEMBER: "member" });
-export const PROJECT_ROLES = Object.freeze({ LEAD: "lead", CONTRIBUTOR: "contributor", VIEWER: "viewer" });
+export const PROJECT_ROLES = Object.freeze({ LEAD: "lead", CONTRIBUTOR: "contributor", TESTER: "tester", VIEWER: "viewer" });
 export const TEAM_ROLES = Object.freeze({ LEAD: "lead", MEMBER: "member" });
 // Roles a team assignment may carry. "lead" is deliberately absent.
-export const TEAM_ASSIGNMENT_ROLES = Object.freeze([PROJECT_ROLES.CONTRIBUTOR, PROJECT_ROLES.VIEWER]);
+export const TEAM_ASSIGNMENT_ROLES = Object.freeze([PROJECT_ROLES.CONTRIBUTOR, PROJECT_ROLES.TESTER, PROJECT_ROLES.VIEWER]);
 
-const PROJECT_RANK = { [PROJECT_ROLES.LEAD]: 3, [PROJECT_ROLES.CONTRIBUTOR]: 2, [PROJECT_ROLES.VIEWER]: 1 };
+// A strict ladder: each role can do everything the one below it can, so "highest grant wins" is exact.
+const PROJECT_RANK = { [PROJECT_ROLES.LEAD]: 4, [PROJECT_ROLES.CONTRIBUTOR]: 3, [PROJECT_ROLES.TESTER]: 2, [PROJECT_ROLES.VIEWER]: 1 };
 
 const { OWNER, ADMIN } = ORG_ROLES;
-const { LEAD, CONTRIBUTOR, VIEWER } = PROJECT_ROLES;
+const { LEAD, CONTRIBUTOR, TESTER, VIEWER } = PROJECT_ROLES;
 
 // Organization-wide actions.
 export const ORG_PERMISSIONS = Object.freeze({
@@ -34,15 +35,26 @@ export const ORG_PERMISSIONS = Object.freeze({
 
 // Actions on one project, by effective project role.
 export const PROJECT_PERMISSIONS = Object.freeze({
-    "project:view": [LEAD, CONTRIBUTOR, VIEWER],
+    "project:view": [LEAD, CONTRIBUTOR, TESTER, VIEWER],
     "project:edit": [LEAD],
     "project:archive": [LEAD],
     "project:members": [LEAD],
     "project:teams": [LEAD],
     // Milestones: leads plan them; contributors keep their checklists up to date.
     "milestone:manage": [LEAD],
-    "milestone:contribute": [LEAD, CONTRIBUTOR]
+    "milestone:contribute": [LEAD, CONTRIBUTOR],
+    // Bugs. The tester's special power is to file them; viewers are strictly read-only. Only people who can
+    // fix (lead, contributor) may ask to be the resolver. Triage and assignment decisions belong to leads
+    // (org owners and admins hold an implicit lead role).
+    "bug:report": [LEAD, CONTRIBUTOR, TESTER],
+    "bug:comment": [LEAD, CONTRIBUTOR, TESTER],
+    "bug:request": [LEAD, CONTRIBUTOR],
+    "bug:triage": [LEAD],
+    "bug:assign": [LEAD]
 });
+
+/** Roles that may be made a bug's resolver. */
+export const canResolveBugs = (projectRole) => canInProject(projectRole, "bug:request");
 
 export const isProjectRole = (value) => Object.hasOwn(PROJECT_RANK, value);
 export const isTeamRole = (value) => value === TEAM_ROLES.LEAD || value === TEAM_ROLES.MEMBER;

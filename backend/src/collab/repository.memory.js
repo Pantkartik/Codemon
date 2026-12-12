@@ -23,6 +23,10 @@ export function createMemoryCollabRepository() {
     const projectTeams = new Map(); // `${projectId}:${teamId}`
     const milestones = new Map();
     const tasks = new Map();
+    const bugs = new Map();
+    const comments = new Map();
+    const requests = new Map();
+    const notifications = [];
     const events = [];
     let eventSeq = 0;
 
@@ -37,12 +41,34 @@ export function createMemoryCollabRepository() {
         });
     };
     const copy = (row) => (row ? { ...row } : null);
+    const bugView = (b) => ({
+        ...b,
+        projectKey: projects.get(b.projectId)?.key,
+        milestoneTitle: b.milestoneId ? milestones.get(b.milestoneId)?.title ?? null : null
+    });
+    const bugOk = (orgId, projectId, bugId) => {
+        const b = bugs.get(bugId);
+        return b && b.orgId === orgId && b.projectId === projectId ? b : null;
+    };
+    const notify = (orgId, bugId, commentId, event, n) => {
+        if (!n) return;
+        notifications.push({
+            id: randomUUID(), userId: n.userId, orgId, bugId, commentId: commentId ?? null,
+            actorId: n.actorId ?? null, actorName: n.actorName ?? null, type: n.type, createdAt: new Date(), readAt: null
+        });
+    };
 
     const teamView = (t) => ({ ...t, memberCount: [...teamMembers.values()].filter((m) => m.teamId === t.id).length });
     const projectView = (p) => ({ ...p });
     const milestoneView = (m) => {
         const mine = [...tasks.values()].filter((t) => t.milestoneId === m.id);
-        return { ...m, taskTotal: mine.length, taskDone: mine.filter((t) => t.done).length };
+        const linked = [...bugs.values()].filter((b) => b.milestoneId === m.id);
+        // Linked bugs count as work: finished once resolved or closed.
+        return {
+            ...m,
+            taskTotal: mine.length + linked.length,
+            taskDone: mine.filter((t) => t.done).length + linked.filter((b) => b.status === "resolved" || b.status === "closed").length
+        };
     };
 
     function accessRow(project, userId) {
@@ -257,6 +283,7 @@ export function createMemoryCollabRepository() {
             const m = milestones.get(milestoneId);
             if (!m || m.orgId !== orgId || m.projectId !== projectId) return false;
             for (const [id, t] of tasks) if (t.milestoneId === milestoneId) tasks.delete(id);
+            for (const b of bugs.values()) if (b.milestoneId === milestoneId) b.milestoneId = null; // unlinked, not deleted
             milestones.delete(milestoneId);
             record(orgId, projectId, event);
             return true;
@@ -302,11 +329,169 @@ export function createMemoryCollabRepository() {
             return true;
         },
 
+        // ---- bugs ----
+        async countBugs(orgId, projectId) {
+            return [...bugs.values()].filter((b) => b.orgId === orgId && b.projectId === projectId).length;
+        },
+        async createBug({ orgId, projectId, fields, reporterId, reporterName, event }) {
+            const p = projects.get(projectId);
+            if (!p || p.orgId !== orgId) return null;
+            p.bugSeq = (p.bugSeq ?? 0) + 1;
+            const now = new Date();
+            const b = {
+                id: randomUUID(), orgId, projectId, number: p.bugSeq, status: "open", resolverId: null, resolverName: null,
+                reporterId, reporterName, createdAt: now, updatedAt: now, closedAt: null, milestoneId: null, ...fields
+            };
+            bugs.set(b.id, b);
+            record(orgId, projectId, event && { ...event, payload: { ...event.payload, bugId: b.id, bugNumber: b.number } });
+            return bugView(b);
+        },
+        async getBug(orgId, projectId, bugId) {
+            const b = bugOk(orgId, projectId, bugId);
+            return b ? bugView(b) : null;
+        },
+        async listBugs({ orgId, projectId, filters = {}, limit, after }) {
+            return [...bugs.values()]
+                .filter((b) => b.orgId === orgId && b.projectId === projectId)
+                .filter((b) => !filters.statuses || filters.statuses.includes(b.status))
+                .filter((b) => !filters.severity || b.severity === filters.severity)
+                .filter((b) => !filters.type || b.type === filters.type)
+                .filter((b) => !filters.resolverId || b.resolverId === filters.resolverId)
+                .filter((b) => !filters.reporterId || b.reporterId === filters.reporterId)
+                .filter((b) => !filters.milestoneId || b.milestoneId === filters.milestoneId)
+                .filter(afterCursor(after)).sort(byNewest).slice(0, limit).map(bugView);
+        },
+        // patch.milestoneId: undefined leaves it alone, null unlinks.
+        async updateBug({ orgId, projectId, bugId, patch, event }) {
+            const b = bugOk(orgId, projectId, bugId);
+            if (!b) return null;
+            if (patch.milestoneId) {
+                const m = milestones.get(patch.milestoneId);
+                if (!m || m.orgId !== orgId || m.projectId !== projectId) return "bad_milestone";
+            }
+            for (const [k, v] of Object.entries(patch)) if (v !== undefined) b[k] = v;
+            b.updatedAt = new Date();
+            record(orgId, projectId, event);
+            return bugView(b);
+        },
+        async setBugStatus({ orgId, projectId, bugId, status, now, event }) {
+            const b = bugOk(orgId, projectId, bugId);
+            if (!b) return null;
+            b.status = status;
+            b.closedAt = status === "closed" ? now : null;
+            b.updatedAt = now;
+            record(orgId, projectId, event);
+            return bugView(b);
+        },
+        async setResolver({ orgId, projectId, bugId, resolverId, resolverName, event }) {
+            const b = bugOk(orgId, projectId, bugId);
+            if (!b) return null;
+            b.resolverId = resolverId;
+            b.resolverName = resolverId ? resolverName : null;
+            b.updatedAt = new Date();
+            record(orgId, projectId, event);
+            return bugView(b);
+        },
+
+        // ---- bug comments ----
+        async countComments(orgId, bugId) {
+            return [...comments.values()].filter((c) => c.orgId === orgId && c.bugId === bugId).length;
+        },
+        async addComment({ orgId, projectId, bugId, authorId, authorName, body, notifications: toNotify = [], event }) {
+            if (!bugOk(orgId, projectId, bugId)) return null;
+            const c = { id: randomUUID(), orgId, bugId, authorId, authorName, body, createdAt: new Date() };
+            comments.set(c.id, c);
+            for (const n of toNotify) notify(orgId, bugId, c.id, event, { ...n, actorId: authorId, actorName: authorName });
+            record(orgId, projectId, event && { ...event, payload: { ...event.payload, commentId: c.id } });
+            return copy(c);
+        },
+        // Oldest first. `after` is the (createdAt, id) of the last row of the previous page.
+        async listComments({ orgId, projectId, bugId, limit, after }) {
+            if (!bugOk(orgId, projectId, bugId)) return [];
+            return [...comments.values()]
+                .filter((c) => c.orgId === orgId && c.bugId === bugId)
+                .sort((a, b) => (a.createdAt - b.createdAt) || (a.id < b.id ? -1 : 1))
+                .filter((c) => !after || c.createdAt > after.createdAt || (c.createdAt.getTime() === after.createdAt.getTime() && c.id > after.id))
+                .slice(0, limit).map(copy);
+        },
+
+        // ---- assignment requests ----
+        async createRequest({ orgId, projectId, bugId, requesterId, requesterName, message, event }) {
+            if (!bugOk(orgId, projectId, bugId)) return null;
+            for (const r of requests.values()) if (r.bugId === bugId && r.requesterId === requesterId && r.status === "pending") return "exists";
+            const r = {
+                id: randomUUID(), orgId, bugId, requesterId, requesterName, message, status: "pending",
+                decidedBy: null, decidedAt: null, createdAt: new Date()
+            };
+            requests.set(r.id, r);
+            record(orgId, projectId, event);
+            return copy(r);
+        },
+        async listRequests(orgId, projectId, bugId) {
+            if (!bugOk(orgId, projectId, bugId)) return [];
+            return [...requests.values()].filter((r) => r.orgId === orgId && r.bugId === bugId)
+                .sort((a, b) => (b.createdAt - a.createdAt) || (a.id < b.id ? 1 : -1)).map(copy);
+        },
+        async getRequest(orgId, projectId, bugId, requestId) {
+            const r = requests.get(requestId);
+            return r && r.orgId === orgId && r.bugId === bugId && bugOk(orgId, projectId, bugId) ? copy(r) : null;
+        },
+        // Atomic: decides a still-pending request and, when approved, makes the requester the resolver.
+        // Returns the request, or null when it is missing or was already decided.
+        async decideRequest({ orgId, projectId, bugId, requestId, decision, decidedBy, now, event, notification }) {
+            const b = bugOk(orgId, projectId, bugId);
+            const r = requests.get(requestId);
+            if (!b || !r || r.orgId !== orgId || r.bugId !== bugId || r.status !== "pending") return null;
+            r.status = decision;
+            r.decidedBy = decidedBy;
+            r.decidedAt = now;
+            if (decision === "approved") {
+                b.resolverId = r.requesterId;
+                b.resolverName = r.requesterName;
+                b.updatedAt = now;
+            }
+            notify(orgId, bugId, null, event, notification);
+            record(orgId, projectId, event);
+            return copy(r);
+        },
+
+        // ---- who can see a project ----
+        // User ids holding a direct or team grant. Organization owners and admins are added by the service.
+        async listProjectGrants(orgId, projectId) {
+            const ids = new Set();
+            for (const m of projectMembers.values()) if (m.orgId === orgId && m.projectId === projectId) ids.add(m.userId);
+            for (const pt of projectTeams.values()) {
+                if (pt.orgId !== orgId || pt.projectId !== projectId) continue;
+                for (const tm of teamMembers.values()) if (tm.teamId === pt.teamId) ids.add(tm.userId);
+            }
+            return [...ids];
+        },
+
+        // ---- notifications ----
+        async listNotifications({ userId, unreadOnly, limit, after }) {
+            return notifications
+                .filter((n) => n.userId === userId && (!unreadOnly || !n.readAt))
+                .filter(afterCursor(after)).sort(byNewest).slice(0, limit)
+                .map((n) => {
+                    const b = bugs.get(n.bugId);
+                    return { ...n, projectId: b?.projectId, bugNumber: b?.number, bugTitle: b?.title, projectKey: b && projects.get(b.projectId)?.key };
+                });
+        },
+        async countUnread(userId) { return notifications.filter((n) => n.userId === userId && !n.readAt).length; },
+        // ids: array to mark those, or null for all. Only the caller's own rows are ever touched.
+        async markRead({ userId, ids, now }) {
+            let changed = 0;
+            for (const n of notifications) {
+                if (n.userId === userId && !n.readAt && (!ids || ids.includes(n.id))) { n.readAt = now; changed += 1; }
+            }
+            return changed;
+        },
+
         // ---- history ----
         // Newest first. `before` is an event id: returns events strictly older.
-        async listEvents({ orgId, projectId, limit, before }) {
+        async listEvents({ orgId, projectId, limit, before, bugId }) {
             return events
-                .filter((e) => e.orgId === orgId && e.projectId === projectId && (!before || e.id < before))
+                .filter((e) => e.orgId === orgId && e.projectId === projectId && (!before || e.id < before) && (!bugId || e.payload.bugId === bugId))
                 .sort((a, b) => b.id - a.id)
                 .slice(0, limit)
                 .map((e) => ({ ...e, payload: structuredClone(e.payload) }));
@@ -316,11 +501,16 @@ export function createMemoryCollabRepository() {
         async purgeUser(orgId, userId) {
             for (const [key, m] of teamMembers) if (m.orgId === orgId && m.userId === userId) teamMembers.delete(key);
             for (const [key, m] of projectMembers) if (m.orgId === orgId && m.userId === userId) projectMembers.delete(key);
+            // A person who leaves the organization stops being a resolver and loses their open requests and notifications.
+            for (const b of bugs.values()) if (b.orgId === orgId && b.resolverId === userId) { b.resolverId = null; b.resolverName = null; }
+            for (const [id, r] of requests) if (r.orgId === orgId && r.requesterId === userId && r.status === "pending") requests.delete(id);
+            for (let i = notifications.length - 1; i >= 0; i -= 1) if (notifications[i].orgId === orgId && notifications[i].userId === userId) notifications.splice(i, 1);
         },
         async purgeOrg(orgId) {
             for (const [id, t] of teams) if (t.orgId === orgId) teams.delete(id);
             for (const [id, p] of projects) if (p.orgId === orgId) projects.delete(id);
-            for (const map of [milestones, tasks]) for (const [id, row] of map) if (row.orgId === orgId) map.delete(id);
+            for (const map of [milestones, tasks, bugs, comments, requests]) for (const [id, row] of map) if (row.orgId === orgId) map.delete(id);
+            for (let i = notifications.length - 1; i >= 0; i -= 1) if (notifications[i].orgId === orgId) notifications.splice(i, 1);
             for (const map of [teamMembers, projectMembers, projectTeams]) for (const [key, row] of map) if (row.orgId === orgId) map.delete(key);
             for (let i = events.length - 1; i >= 0; i -= 1) if (events[i].orgId === orgId) events.splice(i, 1);
         }
