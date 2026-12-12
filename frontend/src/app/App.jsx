@@ -229,6 +229,8 @@ function App() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.message || "Authentication failed.");
+      // Email verification disabled on the server: the response already carries a session.
+      if (data.accessToken && data.user) return completeAuthentication(data);
       setPendingOtpEmail(data.email);
       setEmail(data.email);
       setAuthStep('otp');

@@ -55,7 +55,7 @@ export async function setupPg(options = {}) {
     const service = (await import("../src/orgs/service.js")).createOrgService({
         repo,
         findUserByUsername: async (name) => {
-            const u = await store.findVerifiedUserByUsername(name);
+            const u = await store.findActiveUserByUsername(name, true);
             return u && { userId: u.id, username: u.username };
         },
         now: () => clock.t,
