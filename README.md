@@ -4,7 +4,7 @@ A realtime collaborative coding workspace. Several people edit the same file at 
 
 - Editor: Monaco, bound to a shared Yjs document
 - Realtime: Socket.IO transport via `y-socket.io`
-- API and auth: Express, MongoDB (Mongoose), JWT access token plus httpOnly refresh cookie, email OTP
+- API and auth: Express, PostgreSQL on Supabase (`pg`, plain SQL migrations), JWT access token plus httpOnly refresh cookie, email OTP
 - Frontend: React 19, Vite, Tailwind 4
 
 ## Architecture
@@ -31,11 +31,11 @@ flowchart LR
 
   YD <-- "WebSocket: Yjs updates + awareness" --> YS
   API -- "HTTPS + Bearer JWT" --> ROUTER
-  REPO --> DB[(MongoDB)]
-  YS -. optional .-> LDB[(LevelDB persistence)]
+  REPO --> DB[(PostgreSQL)]
+  YS --> PERSIST[Yjs snapshot persistence] --> DB
 ```
 
-Layering rule: `router` knows HTTP, `service` knows business rules, `repository` knows the database. The service never imports Express or Mongoose, which is why 29 unit tests run in milliseconds against an in-memory repository.
+Layering rule: `router` knows HTTP, `service` knows business rules, `repository` knows the database. The service never imports Express or a database driver, so the same tests run in milliseconds against an in-memory repository and, when `TEST_DATABASE_URL` is set, against real PostgreSQL.
 
 ## Realtime design: why a CRDT (Yjs) and not OT
 
@@ -72,7 +72,7 @@ Two rules sit on top of the table in `backend/src/orgs/roles.js`: an actor may o
 
 Product decision to confirm: the brief says a sub-admin shares the admin's powers. I implemented "shares everything day-to-day" but kept organization deletion, demoting admins and removing admins owner-only, so two admins cannot lock each other or the creator out. If you want full parity, change three entries in `PERMISSIONS` and drop the rank rule for admins.
 
-Member limit: `ORG_MEMBER_LIMIT` (default 50, in `backend/src/config.js`). Enforcement is atomic: the Mongo repository reserves a seat with `findOneAndUpdate({ memberCount: { $lt: limit } }, { $inc: ... })`, so concurrent joins cannot overshoot. A test fires 20 concurrent joins at a limit of 5 and asserts exactly 5 members.
+Member limit: `ORG_MEMBER_LIMIT` (default 50, in `backend/src/config.js`). Enforcement is atomic: in one transaction the repository runs `update organizations set member_count = member_count + 1 where id = $1 and member_count < $2`, then inserts the membership. The UPDATE takes a row lock, so concurrent joins queue and each re-checks the committed count; a failed insert rolls back to a savepoint and releases the seat. Tests fire 20 racers at a limit of 5 on both repositories, and 200 racers at a limit of 10 on PostgreSQL, and assert the exact member count.
 
 ## Joining: invite links and organization codes
 
@@ -92,16 +92,50 @@ Controls common to both:
 - Already-a-member does not burn an invite use; a join that fails on the member limit refunds the use.
 - Non-members get 404, not 403, for organizations they cannot see.
 
-## Data model (MongoDB)
+## Data model (PostgreSQL)
 
-```
-organizations { _id, name, code (unique), ownerId, memberCount, createdAt }
-memberships   { _id, orgId, userId, username, role, joinedAt }   unique(orgId, userId), index(userId)
-invites       { _id, orgId, tokenHash (unique), createdBy, expiresAt, maxUses, uses, revokedAt }
-users, sessions, otps   (existing auth collections)
+Schema lives in `backend/migrations/*.sql` and is applied by `npm run migrate` (or `AUTO_MIGRATE=true` at boot). The runner records applied files in `schema_migrations` and takes a transaction-scoped advisory lock, so two instances starting together cannot double-apply.
+
+```mermaid
+erDiagram
+  users ||--o{ memberships : has
+  organizations ||--o{ memberships : has
+  organizations ||--o{ invites : has
+  users ||--o{ sessions : has
+  users ||--o{ organizations : owns
+  users { uuid id PK
+          text username UK
+          text email UK
+          text password_hash
+          bool is_verified }
+  organizations { uuid id PK
+          text name
+          text code UK
+          uuid owner_id FK
+          int member_count }
+  memberships { uuid org_id PK
+          uuid user_id PK
+          text role }
+  invites { uuid id PK
+          uuid org_id FK
+          text token_hash UK
+          timestamptz expires_at
+          int max_uses
+          int uses
+          timestamptz revoked_at }
+  sessions { uuid id PK
+          uuid user_id FK
+          text refresh_token_hash UK
+          timestamptz expires_at }
 ```
 
-`username` is denormalised into memberships to list members without a join. Usernames are immutable today; if renaming is added, update memberships in the same operation. `memberCount` is a denormalised counter, kept consistent by the atomic reserve and by decrementing on removal.
+Also: `otps` (hashed one-time codes, 5 minute lifetime) and `yjs_documents(name, state bytea)` for collaborative document snapshots.
+
+Integrity is enforced by the database, not only by code: foreign keys with `ON DELETE CASCADE` (deleting an org removes memberships and invites), a partial unique index allowing exactly one `owner` per org, a role `CHECK`, `uses <= max_uses`, `member_count >= 0`, and unique usernames and emails. Usernames are no longer denormalised; member lists join `users`.
+
+Supabase note: tables in `public` are reachable through Supabase's REST API with the public anon key. The migration enables Row Level Security with no policies on every table, which denies that path entirely. The Node server connects as the privileged `postgres` role, which bypasses RLS, so it is unaffected. A test asserts RLS is on for every table.
+
+Document persistence: `src/db/yjsPersistence.js` stores one merged Yjs snapshot per document, saved two seconds after the last edit and again when the last editor leaves. Trade-off: up to two seconds of edits can be lost in a crash, and each save writes the whole state. The scaling path is an append-only update log with periodic compaction.
 
 ## API
 
@@ -139,32 +173,50 @@ All routes require `Authorization: Bearer <access token>`. Errors are `{ code, m
 | Invite consumed then member add fails | Use is refunded |
 | Member removed while editing | Socket dropped within one event loop turn; reconnect is rejected |
 | Access token expires mid-session | REST returns 401, client refreshes. Live sockets stay up until they reconnect |
-| Server restarts | Clients reconnect and re-sync from peers. Without persistence, a document with no connected peers is lost |
-| Server process has no database | Org routes return 503; the rest of the app stays up |
+| Server restarts | Clients reconnect and re-sync; documents reload from their last snapshot (at most two seconds of edits lost on a hard crash) |
+| Database unreachable or `DATABASE_URL` unset | Auth and org routes return 503; `/health` and static files stay up |
+| Pooled connection drops while idle | Pool error handler logs it; the next query opens a fresh connection |
 | Client sends malformed ids | 404, not 500 |
 | Rate limiter state lost on restart | Counters reset (acceptable for a single instance) |
 
 ## Known gaps and next steps
 
-1. Document persistence. Set `YPERSISTENCE` to a writable directory to enable LevelDB, or persist snapshots to MongoDB. Hosts with ephemeral disks (Render, Vercel) need the Mongo option.
+1. Document persistence stores whole snapshots; move to an update log plus compaction for large documents.
 2. Horizontal scaling. The rate limiter and Socket.IO need Redis (adapter and shared counters) beyond one instance.
 3. Per-file access control and read-only roles inside an org workspace.
 4. The legacy ad-hoc room system in `server.js` is in-memory. Plan: retire it in favour of org workspaces.
 5. `frontend/src/app/App.jsx` is a 1,100-line component. Extract the lobby, workspace and auth views as the next refactor.
 6. Existing ESLint errors in `App.jsx` (unused variables) predate this work.
-7. The Mongo repository is verified only by the shared service tests against the in-memory twin; run `MONGO_TEST_URI=... npm test` in `backend` against a disposable database to exercise it directly.
+7. Existing MongoDB accounts are not migrated. Users re-register on the new database (a one-off export script can be added if real accounts matter).
 
 ## Running it
 
 ```bash
-# backend/.env  (copy from backend/.env.example, never commit it)
-cd backend && npm install && npm run dev      # http://localhost:3000
-cd frontend && npm install && npm run dev     # http://localhost:5173
+# 1. Database. Create a Supabase project, then Project Settings > Database > Connection string.
+#    Put it in backend/.env (copy backend/.env.example; never commit .env):
+#    DATABASE_URL=postgresql://postgres:<password>@db.<project-ref>.supabase.co:5432/postgres
+#    Percent-encode special characters in the password (@ becomes %40).
+cd backend && npm install
+npm run migrate                                # create tables
+npm run dev                                    # http://localhost:3000
+cd ../frontend && npm install && npm run dev   # http://localhost:5173
 ```
 
-Tests: `cd backend && npm test` (29 tests: roles, service rules, rate limiter, HTTP flow, realtime authorization and eviction) and `cd frontend && npm test`.
+Supabase specifics:
+- The direct host (`db.<ref>.supabase.co`) is IPv6 only. If your network lacks IPv6 the connection will time out; use the Session pooler string from the same dashboard page instead (same port 5432, pooler host). Transaction-pooler mode (port 6543) also works: the code uses no prepared statements or session-level locks.
+- TLS: by default the server certificate is verified. Supabase uses its own CA, so download it from the dashboard and set `DATABASE_SSL_CA` to its PEM text or file path. `DATABASE_SSL=no-verify` is an explicit, less safe escape hatch for development.
+- Local Postgres works too: `DATABASE_URL=postgresql://postgres@127.0.0.1:5432/codemon`; TLS is disabled automatically for localhost.
 
-Required environment variables: `MONGO_URI`, `JWT_SECRET` (32+ characters), `EMAIL_USER`, `EMAIL_PASS`. Optional: `APP_URL`, `CLIENT_ORIGIN`, `ORG_MEMBER_LIMIT`, `YPERSISTENCE`.
+Tests: `cd backend && npm test` runs 29 tests on the in-memory repository. To run the same suite plus the PostgreSQL tests (migrations, concurrency, cascade, constraints, RLS, persistence), point at a disposable database:
+
+```bash
+createdb codemon_test
+TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/codemon_test npm test   # 56 tests
+```
+
+Never point `TEST_DATABASE_URL` at your Supabase project. `cd frontend && npm test` runs the frontend unit tests.
+
+Required environment variables: `DATABASE_URL`, `JWT_SECRET` (32+ characters), `EMAIL_USER`, `EMAIL_PASS`. Optional: `DATABASE_SSL_CA`, `DATABASE_SSL`, `DATABASE_POOL_MAX`, `AUTO_MIGRATE`, `APP_URL`, `CLIENT_ORIGIN`, `ORG_MEMBER_LIMIT`.
 
 ## Security notes
 
