@@ -9,7 +9,7 @@ import { fileURLToPath } from 'url';
 import authRouter, { requireAccessToken, verifyAccessToken, ensureAuthDatabase, findUserByUsername } from "./auth.js";
 import { createOrgService } from "./src/orgs/service.js";
 import { createPgRepository } from "./src/orgs/repository.pg.js";
-import { getPool } from "./src/db/pool.js";
+import { getPool, describeError } from "./src/db/pool.js";
 import { runMigrations } from "./src/db/migrate.js";
 import { createYjsPostgresPersistence } from "./src/db/yjsPersistence.js";
 import { createOrgRouter } from "./src/orgs/router.js";
@@ -27,7 +27,7 @@ app.use(cookieParser())
 app.use('/api/auth', authRouter)
 
 const orgService = createOrgService({ repo: createPgRepository(), findUserByUsername })
-const withDatabase = (req, res, next) => ensureAuthDatabase().then(() => next(), (error) => res.status(error.status || 503).json({ message: error.message }))
+const withDatabase = (req, res, next) => ensureAuthDatabase().then(() => next(), (error) => { console.error(`org routes: ${describeError(error)}`); res.status(503).json({ message: "The server database is not configured correctly." }) })
 // Opt-in: apply pending SQL migrations at boot (otherwise run `npm run migrate`).
 if (process.env.AUTO_MIGRATE === "true") {
     runMigrations().then((applied) => applied.length && console.log(`migrations applied: ${applied.join(", ")}`))
