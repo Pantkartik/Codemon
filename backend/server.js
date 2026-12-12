@@ -7,6 +7,7 @@ import cookieParser from "cookie-parser"
 import path from 'path';
 import { fileURLToPath } from 'url';
 import authRouter, { requireAccessToken, verifyAccessToken, ensureAuthDatabase, findUserByUsername } from "./auth.js";
+import { requireEmailVerification } from "./src/config.js";
 import { createOrgService } from "./src/orgs/service.js";
 import { createPgRepository } from "./src/orgs/repository.pg.js";
 import { getPool, describeError } from "./src/db/pool.js";
@@ -26,6 +27,9 @@ app.use(express.json({ limit: '100kb' }))
 app.use(cookieParser())
 app.use('/api/auth', authRouter)
 
+if (!requireEmailVerification()) {
+    console.warn(`Email verification is OFF (REQUIRE_EMAIL_VERIFICATION is not true).${process.env.NODE_ENV === "production" ? " This is a production environment: anyone can register with any email address." : ""}`)
+}
 const orgService = createOrgService({ repo: createPgRepository(), findUserByUsername })
 const withDatabase = (req, res, next) => ensureAuthDatabase().then(() => next(), (error) => { console.error(`org routes: ${describeError(error)}`); res.status(503).json({ message: "The server database is not configured correctly." }) })
 // Opt-in: apply pending SQL migrations at boot (otherwise run `npm run migrate`).

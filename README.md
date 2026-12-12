@@ -217,11 +217,13 @@ TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/codemon_test npm test   #
 
 Never point `TEST_DATABASE_URL` at your Supabase project.
 
-Troubleshooting registration: a 503 from `/api/auth/register` has several distinct causes, and the server log (terminal running `npm run dev`) names the real one: a line starting `[auth]` with the error code and message. `Email verification is not configured` means `EMAIL_USER` and `EMAIL_PASS` are missing in `backend/.env` (registration sends a one-time code by email; for Gmail use an app password). `database unavailable` with a code such as `ECONNREFUSED` or a certificate message points at `DATABASE_URL` or `DATABASE_SSL_CA`. `cd frontend && npm test` runs the frontend unit tests.
+Troubleshooting registration: a 503 from `/api/auth/register` has several distinct causes, and the server log (terminal running `npm run dev`) names the real one: a line starting `[auth]` with the error code and message. `Email verification is not configured` means verification is on (`REQUIRE_EMAIL_VERIFICATION=true`) but `EMAIL_USER` and `EMAIL_PASS` are missing (for Gmail use an app password); set it to `false` to skip email. `database unavailable` with a code such as `ECONNREFUSED` or a certificate message points at `DATABASE_URL` or `DATABASE_SSL_CA`. `cd frontend && npm test` runs the frontend unit tests.
 
 `backend/.env` is loaded automatically (Node 20.12 or newer) by both `npm run dev` and `npm run migrate`, from any working directory. Real environment variables take precedence over the file, so hosting platforms need no `.env`. Restart the server after editing it.
 
-Required environment variables: `DATABASE_URL`, `JWT_SECRET` (32+ characters), `EMAIL_USER`, `EMAIL_PASS`. Optional: `DATABASE_SSL_CA`, `DATABASE_SSL`, `DATABASE_POOL_MAX`, `AUTO_MIGRATE`, `APP_URL`, `CLIENT_ORIGIN`, `ORG_MEMBER_LIMIT`.
+Email verification is controlled by `REQUIRE_EMAIL_VERIFICATION` (default `false`). When off, registering creates an active account and signs the user in at once, sign-in is password only, and accounts left unverified by earlier attempts are activated on their first successful sign-in; no mail settings are needed. When `true`, registration and every sign-in send a one-time code by email (`EMAIL_USER` and `EMAIL_PASS` required), exactly as before. While it is off, anyone can register with any email address, so enable it before real users sign up (the server logs a warning at boot, louder when `NODE_ENV=production`).
+
+Required environment variables: `DATABASE_URL`, `JWT_SECRET` (32+ characters). Required only with `REQUIRE_EMAIL_VERIFICATION=true`: `EMAIL_USER`, `EMAIL_PASS`. Optional: `REQUIRE_EMAIL_VERIFICATION`, `DATABASE_SSL_CA`, `DATABASE_SSL`, `DATABASE_POOL_MAX`, `AUTO_MIGRATE`, `APP_URL`, `CLIENT_ORIGIN`, `ORG_MEMBER_LIMIT`.
 
 ## Security notes
 
