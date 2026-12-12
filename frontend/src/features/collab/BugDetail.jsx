@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import BugForm from "./BugForm";
 import { describeEvent } from "./events";
 import { useAction } from "./useAction";
+import { authorHandle, authorStyle } from "./authorColor";
 
 const TRANSITION_LABEL = { triaged: "Mark triaged", in_progress: "Start work", resolved: "Mark resolved", closed: "Close", reopened: "Reopen" };
 
@@ -195,7 +196,9 @@ export default function BugDetail({ api, projectId, bugId, role, locked, onBack 
           {comments.items.length === 0 && <li className="org-note" style={{ margin: 0 }}>No comments yet.</li>}
           {comments.items.map((c) => (
             <li key={c.id}>
-              <div><strong>{c.author?.name ?? "Former member"}</strong> <time className="org-role" dateTime={c.createdAt}>{new Date(c.createdAt).toLocaleString()}</time></div>
+              <div className="collab-author-line">
+                <strong className="collab-author" style={authorStyle(c.author?.name)} title={`Written by ${c.author?.name ?? "a former member"}`}>{authorHandle(c.author?.name)}</strong>
+                <span className="org-role"> wrote</span> <time className="org-role" dateTime={c.createdAt}>{new Date(c.createdAt).toLocaleString()}</time></div>
               <div className="collab-pre"><Body text={c.body} names={names} /></div>
             </li>
           ))}

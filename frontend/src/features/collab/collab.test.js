@@ -72,3 +72,20 @@ test("timeline filters are sent only when set", () => {
   assert.deepEqual(eventParams({ category: "all", actorId: "", from: "", to: "" }, { limit: 30 }), { limit: 30 });
   assert.deepEqual(eventParams({ category: "bugs", actorId: "u1", from: "2030-01-01", to: "2030-01-31" }), { category: "bugs", actorId: "u1", from: "2030-01-01", to: "2030-01-31" });
 });
+
+import { authorHue, authorHandle, contrastOnHex, AUTHOR_LIGHTNESS, AUTHOR_SATURATION } from "./authorColor.js";
+
+test("author colour is deterministic, case-insensitive and spread across hues", () => {
+  assert.equal(authorHue("Ada"), authorHue("ada"));
+  const hues = new Set(["test90", "test91", "test92", "test1234", "ana", "bob", "carol"].map(authorHue));
+  assert.ok(hues.size >= 6);
+  assert.equal(authorHandle("ada"), "@ada");
+  assert.equal(authorHandle(undefined), "@former-member");
+});
+
+test("author text meets WCAG AA (4.5:1) on both themes for every hue", () => {
+  for (let h = 0; h < 360; h += 1) {
+    assert.ok(contrastOnHex(h, AUTHOR_SATURATION, AUTHOR_LIGHTNESS.dark, "#18181d") >= 4.5, `dark hue ${h}`);
+    assert.ok(contrastOnHex(h, AUTHOR_SATURATION, AUTHOR_LIGHTNESS.light, "#f0f0f4") >= 4.5, `light hue ${h}`);
+  }
+});

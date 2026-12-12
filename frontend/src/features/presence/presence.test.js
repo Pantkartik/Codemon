@@ -7,7 +7,7 @@ test("colour is stable per name and always from the palette", () => {
   for (const n of ["a", "bob", "carol-99", ""]) assert.ok(PRESENCE_PALETTE.includes(colorFor(n)));
 });
 
-import { remoteCursorCss, labelPlacement, cssString } from "./cursorCss.js";
+import { remoteCursorCss, labelPlacement, cssString, isSelf } from "./cursorCss.js";
 import { createActivityTracker } from "./activity.js";
 
 const peers = (...entries) => new Map(entries);
@@ -59,4 +59,29 @@ test("activity tracker moves typing -> moving -> idle and dedupes", () => {
   assert.deepEqual(published, ["typing", "moving"]);
   fire(3000);
   assert.deepEqual(published, ["typing", "moving", "idle"]);
+});
+
+test("a caret is never labelled with the viewer's own name, even from another clientID", () => {
+  const css = remoteCursorCss(peers(
+    [1, { user: { name: "test90" } }], // this client
+    [7, { user: { name: "test90" }, activity: "typing" }], // same account, other tab or stale state
+    [9, { user: { name: "test1234" }, activity: "moving" }],
+  ), 1, "test90");
+  assert.ok(!/content:"test90/.test(css));
+  assert.ok(css.includes(".yRemoteSelectionHead-7::after{content:none}"));
+  assert.ok(css.includes(`content:"test1234"`));
+  assert.ok(isSelf("test90", "test90") && !isSelf("Bob", "bob") && !isSelf("TEST90", "test90") && !isSelf("a", "") && !isSelf("a", "b"));
+});
+
+test("two users each see only the other's name", () => {
+  const states = peers([1, { user: { name: "test90" }, activity: "moving" }], [2, { user: { name: "test1234" }, activity: "moving" }]);
+  assert.ok(remoteCursorCss(states, 1, "test90").includes(`"test1234"`));
+  assert.ok(!remoteCursorCss(states, 1, "test90").includes(`"test90"`));
+  assert.ok(remoteCursorCss(states, 2, "test1234").includes(`"test90"`));
+  assert.ok(!remoteCursorCss(states, 2, "test1234").includes(`"test1234"`));
+});
+
+test("accounts differing only by case are different people", () => {
+  const css = remoteCursorCss(peers([2, { user: { name: "Bob" }, activity: "moving" }]), 1, "bob");
+  assert.ok(css.includes('content:"Bob"'));
 });
