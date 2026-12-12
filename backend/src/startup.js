@@ -12,6 +12,9 @@ export function configProblems(env = process.env) {
         problems.push("JWT_SECRET must be at least 32 characters long.");
     } else if (PLACEHOLDER.test(secret)) {
         problems.push("JWT_SECRET still contains the example placeholder. Replace it with a random value (see the command above).");
+    } else if (new Set(secret).size < 12) {
+        // Length alone is not strength: "aaaa...a" is 40 characters. A random 32+ byte value has far more distinct characters.
+        problems.push("JWT_SECRET looks guessable (too few distinct characters). Replace it with a random value (see the command above).");
     }
     if (!env.DATABASE_URL) {
         problems.push("DATABASE_URL is not set (see backend/.env.example).");

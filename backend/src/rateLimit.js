@@ -29,3 +29,29 @@ export function createRateLimiter({ windowMs, max, now = () => Date.now() }) {
 
     return { check, middleware };
 }
+
+/**
+ * Counts only failures (for lockout), unlike createRateLimiter which counts every
+ * request. `blocked(key)` is read-only; call `fail(key)` after a bad attempt and
+ * `reset(key)` after a good one. Per-process, like the limiter above.
+ */
+export function createFailureTracker({ windowMs, max, now = () => Date.now() }) {
+    const entries = new Map();
+    const live = (key) => {
+        const e = entries.get(key);
+        if (e && e.resetAt <= now()) { entries.delete(key); return undefined; }
+        return e;
+    };
+    return {
+        blocked(key) {
+            const e = live(key);
+            return e && e.count >= max ? { blocked: true, retryAfterMs: e.resetAt - now() } : { blocked: false, retryAfterMs: 0 };
+        },
+        fail(key) {
+            const e = live(key);
+            if (e) e.count += 1; else entries.set(key, { count: 1, resetAt: now() + windowMs });
+            if (entries.size > 10_000) for (const k of entries.keys()) live(k);
+        },
+        reset: (key) => { entries.delete(key); }
+    };
+}
