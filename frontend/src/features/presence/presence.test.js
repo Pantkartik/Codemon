@@ -63,14 +63,14 @@ test("activity tracker moves typing -> moving -> idle and dedupes", () => {
 
 test("a caret is never labelled with the viewer's own name, even from another clientID", () => {
   const css = remoteCursorCss(peers(
-    [1, { user: { name: "Test90" } }], // this client
+    [1, { user: { name: "test90" } }], // this client
     [7, { user: { name: "test90" }, activity: "typing" }], // same account, other tab or stale state
     [9, { user: { name: "test1234" }, activity: "moving" }],
   ), 1, "test90");
-  assert.ok(!css.includes("test90") && !css.includes("Test90"));
-  assert.ok(!css.includes("-7"));
+  assert.ok(!/content:"test90/.test(css));
+  assert.ok(css.includes(".yRemoteSelectionHead-7::after{content:none}"));
   assert.ok(css.includes(`content:"test1234"`));
-  assert.ok(isSelf(" TEST90 ", "test90") && !isSelf("a", "") && !isSelf("a", "b"));
+  assert.ok(isSelf("test90", "test90") && !isSelf("Bob", "bob") && !isSelf("TEST90", "test90") && !isSelf("a", "") && !isSelf("a", "b"));
 });
 
 test("two users each see only the other's name", () => {
@@ -79,4 +79,9 @@ test("two users each see only the other's name", () => {
   assert.ok(!remoteCursorCss(states, 1, "test90").includes(`"test90"`));
   assert.ok(remoteCursorCss(states, 2, "test1234").includes(`"test90"`));
   assert.ok(!remoteCursorCss(states, 2, "test1234").includes(`"test1234"`));
+});
+
+test("accounts differing only by case are different people", () => {
+  const css = remoteCursorCss(peers([2, { user: { name: "Bob" }, activity: "moving" }]), 1, "bob");
+  assert.ok(css.includes('content:"Bob"'));
 });

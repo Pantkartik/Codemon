@@ -13,8 +13,8 @@ export function cssString(value, max = 24) {
     .replace(/[\\"]/g, "\\$&");
 }
 
-export const isSelf = (name, selfName) =>
-  Boolean(selfName) && String(name).trim().toLowerCase() === String(selfName).trim().toLowerCase();
+// Usernames are case-sensitive on the server ("Bob" and "bob" are different accounts).
+export const isSelf = (name, selfName) => Boolean(selfName) && String(name) === String(selfName);
 
 const STATES = new Set(["typing", "moving", "idle"]);
 
@@ -30,9 +30,13 @@ export function remoteCursorCss(states, selfId, selfName = "") {
     if (clientId === selfId || !state?.user?.name) return;
     // Never label a caret with the viewer's own name: the same account in another
     // tab, or a stale state left by this client's previous connection, is still "me".
-    if (isSelf(state.user.name, selfName)) return;
     const id = Number(clientId);
     if (!Number.isSafeInteger(id)) return;
+    if (isSelf(state.user.name, selfName)) {
+      // Keep the caret (dimmed) but suppress the label so App.css cannot draw an empty tag.
+      rules.push(`.yRemoteSelectionHead-${id}{opacity:0.55}`, `.yRemoteSelectionHead-${id}::after{content:none}`);
+      return;
+    }
     const name = cssString(state.user.name);
     if (!name) return;
     const color = colorFor(state.user.name);
