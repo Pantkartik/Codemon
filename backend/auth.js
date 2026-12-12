@@ -134,9 +134,30 @@ const cookieOptions = () => ({
     sameSite: "strict",
     path: "/api/auth"
 });
-const setRefreshCookie = (res, refreshToken, expiresAt) =>
-    res.cookie(REFRESH_COOKIE, refreshToken, { ...cookieOptions(), maxAge: Math.max(0, expiresAt.getTime() - Date.now()) });
-const clearRefreshCookie = (res) => res.clearCookie(REFRESH_COOKIE, cookieOptions());
+
+// One browser profile shares one cookie jar, so a single "refreshToken" cookie would make every
+// tab the same user: signing in in tab B would overwrite tab A's cookie and tab A's next refresh
+// or reload would silently become B. Browser clients therefore send a per-tab id (X-Tab-Id, kept
+// in that tab's sessionStorage) and the cookie is named after it: `rt_<tabId>`. Each tab owns its
+// own httpOnly, rotating, revocable session; tabs cannot read or overwrite each other's.
+// The tab id is a label, not a secret: the cookie value is what authenticates. Clients that send
+// no tab id (curl, scripts, tests) keep the single legacy cookie, which has one session per jar.
+const TAB_ID = /^[A-Za-z0-9_-]{16,64}$/;
+const tabIdOf = (req) => {
+    const id = req.get("x-tab-id");
+    return id && TAB_ID.test(id) ? id : null;
+};
+const refreshCookieName = (req) => {
+    const id = tabIdOf(req);
+    return id ? `rt_${id}` : REFRESH_COOKIE;
+};
+const readRefreshCookie = (req) => str(req.cookies?.[refreshCookieName(req)], 1024);
+const setRefreshCookie = (req, res, refreshToken, expiresAt) => {
+    res.cookie(refreshCookieName(req), refreshToken, { ...cookieOptions(), maxAge: Math.max(0, expiresAt.getTime() - Date.now()) });
+    // A tab that now has its own cookie must never fall back to the shared pre-upgrade one.
+    if (tabIdOf(req)) res.clearCookie(REFRESH_COOKIE, cookieOptions());
+};
+const clearRefreshCookie = (req, res) => res.clearCookie(refreshCookieName(req), cookieOptions());
 
 const accessResponse = (user, sessionId) => ({ accessToken: signAccessToken(user, sessionId), expiresIn: accessTokenTtlSeconds(), user: getSafeUser(user) });
 
@@ -150,7 +171,7 @@ async function issueSession(user, res, req) {
         userId: user.id, refreshToken, expiresAt, absoluteExpiresAt,
         userAgent: req.get("user-agent") || null, ipAddress: req.ip || null
     });
-    setRefreshCookie(res, refreshToken, expiresAt);
+    setRefreshCookie(req, res, refreshToken, expiresAt);
     store.deleteStaleSessions().catch(() => {});
     return accessResponse(user, sessionId);
 }
@@ -371,10 +392,10 @@ export function createAuthRouter({ limits = {}, now = () => Date.now() } = {}) {
     // POST, not GET: it changes state (rotates the token), and GET endpoints that act on
     // cookies are what cross-site navigations and <img> tags can trigger.
     router.post("/refresh-token", byIp(refreshIp), async (req, res) => {
-        const reject = (message) => { clearRefreshCookie(res); return unauthorized(res, message); };
+        const reject = (message) => { clearRefreshCookie(req, res); return unauthorized(res, message); };
         try {
             await ensureAuthDatabase();
-            const presented = str(req.cookies?.[REFRESH_COOKIE], 1024);
+            const presented = readRefreshCookie(req);
             if (!presented) return unauthorized(res, "Sign in to continue.");
 
             // One retry covers losing a rotation race to a concurrent request with the same token.
@@ -408,7 +429,7 @@ export function createAuthRouter({ limits = {}, now = () => Date.now() } = {}) {
                 const newToken = newRefreshToken();
                 const expiresAt = new Date(Math.min(t + refreshTokenTtlMs(), session.absoluteExpiresAt.getTime()));
                 if (await store.rotateSession({ id: session.id, oldToken: presented, newToken, expiresAt })) {
-                    setRefreshCookie(res, newToken, expiresAt);
+                    setRefreshCookie(req, res, newToken, expiresAt);
                     return res.status(200).json(accessResponse(user, session.id));
                 }
             }
@@ -421,8 +442,8 @@ export function createAuthRouter({ limits = {}, now = () => Date.now() } = {}) {
     });
 
     router.post("/logout", async (req, res) => {
-        const refreshToken = str(req.cookies?.[REFRESH_COOKIE], 1024);
-        clearRefreshCookie(res);
+        const refreshToken = readRefreshCookie(req);
+        clearRefreshCookie(req, res);
         try {
             await ensureAuthDatabase();
             const revoked = refreshToken ? await store.revokeSessionByRefreshToken(refreshToken, "logout") : null;
@@ -439,7 +460,7 @@ export function createAuthRouter({ limits = {}, now = () => Date.now() } = {}) {
         try {
             await store.revokeAllSessions(req.authUser.userId, "logout-all");
             authEvents.emit("sessions-revoked", { userId: req.authUser.userId });
-            clearRefreshCookie(res);
+            clearRefreshCookie(req, res);
             return res.status(200).json({ message: "Signed out on all devices." });
         } catch (error) {
             return handleAuthError(res, error, "Unable to sign out everywhere.");
@@ -460,7 +481,7 @@ export function createAuthRouter({ limits = {}, now = () => Date.now() } = {}) {
             if (!UUID.test(req.params.id)) return res.status(404).json({ message: "Session not found." });
             if (!(await store.revokeUserSession(req.authUser.userId, req.params.id, "revoked-by-user"))) return res.status(404).json({ message: "Session not found." });
             authEvents.emit("session-revoked", { userId: req.authUser.userId, sessionId: req.params.id });
-            if (req.params.id === req.authUser.sid) clearRefreshCookie(res);
+            if (req.params.id === req.authUser.sid) clearRefreshCookie(req, res);
             return res.status(200).json({ message: "Session revoked." });
         } catch (error) {
             return handleAuthError(res, error, "Unable to revoke the session.");
