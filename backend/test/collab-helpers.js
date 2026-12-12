@@ -13,6 +13,7 @@ export async function collabContext(base, options = {}) {
     const collab = createCollabService({
         repo,
         getOrgMembership: (orgId, userId) => base.repo.getMembership(orgId, userId),
+        listOrgMembers: (orgId) => base.repo.listMembers(orgId),
         orgEvents: base.service.events,
         now: () => base.clock.t,
         ...options

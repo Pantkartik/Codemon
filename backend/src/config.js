@@ -24,3 +24,5 @@ export const PAGE_SIZE_DEFAULT = 25;
 export const PAGE_SIZE_MAX = 100;
 export const MILESTONE_LIMIT_PER_PROJECT = int(process.env.MILESTONE_LIMIT_PER_PROJECT, 100);
 export const TASK_LIMIT_PER_MILESTONE = int(process.env.TASK_LIMIT_PER_MILESTONE, 100);
+export const BUG_LIMIT_PER_PROJECT = int(process.env.BUG_LIMIT_PER_PROJECT, 2000);
+export const COMMENT_LIMIT_PER_BUG = int(process.env.COMMENT_LIMIT_PER_BUG, 500);
