@@ -197,6 +197,7 @@ All routes require `Authorization: Bearer <access token>`. Errors are `{ code, m
 #    DATABASE_URL=postgresql://postgres:<password>@db.<project-ref>.supabase.co:5432/postgres
 #    Percent-encode special characters in the password (@ becomes %40).
 cd backend && npm install
+cp .env.example .env                           # then edit .env; it is loaded automatically from backend/.env
 npm run migrate                                # create tables
 npm run dev                                    # http://localhost:3000
 cd ../frontend && npm install && npm run dev   # http://localhost:5173
@@ -215,6 +216,8 @@ TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/codemon_test npm test   #
 ```
 
 Never point `TEST_DATABASE_URL` at your Supabase project. `cd frontend && npm test` runs the frontend unit tests.
+
+`backend/.env` is loaded automatically (Node 20.12 or newer) by both `npm run dev` and `npm run migrate`, from any working directory. Real environment variables take precedence over the file, so hosting platforms need no `.env`. Restart the server after editing it.
 
 Required environment variables: `DATABASE_URL`, `JWT_SECRET` (32+ characters), `EMAIL_USER`, `EMAIL_PASS`. Optional: `DATABASE_SSL_CA`, `DATABASE_SSL`, `DATABASE_POOL_MAX`, `AUTO_MIGRATE`, `APP_URL`, `CLIENT_ORIGIN`, `ORG_MEMBER_LIMIT`.
 

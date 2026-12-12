@@ -19,7 +19,12 @@ export function getPool() {
     if (pool) return pool;
     const url = process.env.DATABASE_URL;
     if (!url) {
-        const error = new Error("Database is not configured: set DATABASE_URL.");
+        const error = new Error("Database is not configured: set DATABASE_URL in backend/.env (see .env.example).");
+        error.status = 503;
+        throw error;
+    }
+    if (/\[YOUR-DATABASE-PASSWORD\]|<project-ref>|<password>/.test(url)) {
+        const error = new Error("DATABASE_URL still contains a placeholder. Replace [YOUR-DATABASE-PASSWORD] and <project-ref> with your real values in backend/.env.");
         error.status = 503;
         throw error;
     }
