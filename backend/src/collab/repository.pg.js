@@ -1,0 +1,267 @@
+import { getPool, withTransaction } from "../db/pool.js";
+
+const UNIQUE_VIOLATION = "23505";
+const FOREIGN_KEY_VIOLATION = "23503";
+const duplicate = () => Object.assign(new Error("duplicate"), { code: "DUPLICATE" });
+
+const team = (r) => r && {
+    id: r.id, orgId: r.org_id, name: r.name, description: r.description, createdBy: r.created_by,
+    createdAt: r.created_at, memberCount: r.member_count
+};
+const project = (r) => r && {
+    id: r.id, orgId: r.org_id, key: r.key, name: r.name, description: r.description, status: r.status,
+    createdBy: r.created_by, createdAt: r.created_at, archivedAt: r.archived_at
+};
+const access = (r) => r && { project: project(r), directRole: r.direct_role, teamRoles: r.team_roles ?? [] };
+const teamMember = (r) => ({ teamId: r.team_id, orgId: r.org_id, userId: r.user_id, username: r.username, role: r.role, addedAt: r.added_at });
+const projectMember = (r) => ({ projectId: r.project_id, orgId: r.org_id, userId: r.user_id, username: r.username, role: r.role, addedAt: r.added_at });
+const eventRow = (r) => ({
+    id: Number(r.id), orgId: r.org_id, projectId: r.project_id, actorId: r.actor_id, actorName: r.actor_name,
+    type: r.type, payload: r.payload, createdAt: r.created_at
+});
+
+const TEAM_SELECT = `select t.*, (select count(*)::int from team_members tm where tm.team_id = t.id) as member_count from teams t`;
+
+// A project row plus the caller's direct role and the roles of every assigned team they belong to ($1 is the user id).
+const accessSelect = (userParam) => `
+    select p.*,
+           (select pm.role from project_members pm where pm.project_id = p.id and pm.user_id = ${userParam}) as direct_role,
+           array(select pt.role from project_teams pt
+                   join team_members tm on tm.team_id = pt.team_id
+                  where pt.project_id = p.id and tm.user_id = ${userParam}) as team_roles
+      from projects p`;
+
+async function logEvent(c, orgId, projectId, event) {
+    if (!event) return;
+    await c.query(
+        "insert into project_events (project_id, org_id, actor_id, type, payload) values ($1, $2, $3, $4, $5)",
+        [projectId, orgId, event.actorId ?? null, event.type, JSON.stringify(event.payload ?? {})]
+    );
+}
+
+// Translate the two constraint failures the service reasons about; rethrow the rest.
+const mapDuplicate = (error) => { throw error?.code === UNIQUE_VIOLATION ? duplicate() : error; };
+
+/** PostgreSQL implementation of the teams and projects repository contract. */
+export function createPgCollabRepository(db = getPool()) {
+    const q = (text, params) => db.query(text, params);
+    const tx = (fn) => withTransaction(fn, db);
+
+    return {
+        // ---- teams ----
+        countTeams: async (orgId) => (await q("select count(*)::int as n from teams where org_id = $1", [orgId])).rows[0].n,
+        async createTeam({ orgId, name, description, createdBy }) {
+            try {
+                const { rows } = await q(
+                    "insert into teams (org_id, name, description, created_by) values ($1, $2, $3, $4) returning id", [orgId, name, description, createdBy]);
+                return team((await q(`${TEAM_SELECT} where t.id = $1`, [rows[0].id])).rows[0]);
+            } catch (error) { return mapDuplicate(error); }
+        },
+        getTeam: async (orgId, teamId) => team((await q(`${TEAM_SELECT} where t.org_id = $1 and t.id = $2`, [orgId, teamId])).rows[0]),
+        async listTeams({ orgId, limit, after }) {
+            const { rows } = await q(
+                `${TEAM_SELECT} where t.org_id = $1 and ($2::timestamptz is null or (t.created_at, t.id) < ($2, $3::uuid))
+                  order by t.created_at desc, t.id desc limit $4`,
+                [orgId, after?.createdAt ?? null, after?.id ?? null, limit]);
+            return rows.map(team);
+        },
+        async updateTeam(orgId, teamId, patch) {
+            try {
+                const r = await q(
+                    `update teams set name = coalesce($3, name), description = coalesce($4, description)
+                      where org_id = $1 and id = $2 returning id`, [orgId, teamId, patch.name ?? null, patch.description ?? null]);
+                return r.rowCount ? team((await q(`${TEAM_SELECT} where t.id = $1`, [teamId])).rows[0]) : null;
+            } catch (error) { return mapDuplicate(error); }
+        },
+        // Records a history entry on every project the team was assigned to, then deletes it (cascades to assignments and roster).
+        async deleteTeam({ orgId, teamId, actorId }) {
+            return tx(async (c) => {
+                const found = await c.query("select name from teams where org_id = $1 and id = $2 for update", [orgId, teamId]);
+                if (!found.rowCount) return false;
+                await c.query(
+                    `insert into project_events (project_id, org_id, actor_id, type, payload)
+                     select pt.project_id, pt.org_id, $3, 'team.unassigned',
+                            jsonb_build_object('teamId', pt.team_id::text, 'teamName', $4::text, 'reason', 'team_deleted')
+                       from project_teams pt where pt.team_id = $2::uuid and pt.org_id = $1::uuid`, [orgId, teamId, actorId ?? null, found.rows[0].name]);
+                await c.query("delete from teams where org_id = $1 and id = $2", [orgId, teamId]);
+                return true;
+            });
+        },
+        async listTeamMembers(orgId, teamId) {
+            const { rows } = await q(
+                `select tm.*, u.username from team_members tm join users u on u.id = tm.user_id
+                  where tm.org_id = $1 and tm.team_id = $2 order by tm.added_at, u.username`, [orgId, teamId]);
+            return rows.map(teamMember);
+        },
+        async getTeamMember(orgId, teamId, userId) {
+            const { rows } = await q(
+                `select tm.*, u.username from team_members tm join users u on u.id = tm.user_id
+                  where tm.org_id = $1 and tm.team_id = $2 and tm.user_id = $3`, [orgId, teamId, userId]);
+            return rows[0] ? teamMember(rows[0]) : null;
+        },
+        async addTeamMember({ orgId, teamId, userId, role }) {
+            try {
+                const r = await q(
+                    `insert into team_members (team_id, org_id, user_id, role) values ($1, $2, $3, $4)
+                     on conflict do nothing`, [teamId, orgId, userId, role]);
+                return r.rowCount ? "added" : "exists";
+            } catch (error) {
+                if (error?.code === FOREIGN_KEY_VIOLATION) return "missing"; // not an org member, or not this org's team
+                throw error;
+            }
+        },
+        async setTeamMemberRole(orgId, teamId, userId, role) {
+            return (await q("update team_members set role = $4 where org_id = $1 and team_id = $2 and user_id = $3", [orgId, teamId, userId, role])).rowCount === 1;
+        },
+        async removeTeamMember(orgId, teamId, userId) {
+            return (await q("delete from team_members where org_id = $1 and team_id = $2 and user_id = $3", [orgId, teamId, userId])).rowCount === 1;
+        },
+
+        // ---- projects ----
+        countProjects: async (orgId) => (await q("select count(*)::int as n from projects where org_id = $1", [orgId])).rows[0].n,
+        async createProject({ orgId, key, name, description, createdBy, event }) {
+            try {
+                return await tx(async (c) => {
+                    const { rows } = await c.query(
+                        "insert into projects (org_id, key, name, description, created_by) values ($1, $2, $3, $4, $5) returning *",
+                        [orgId, key, name, description, createdBy]);
+                    await c.query("insert into project_members (project_id, org_id, user_id, role) values ($1, $2, $3, 'lead')", [rows[0].id, orgId, createdBy]);
+                    await logEvent(c, orgId, rows[0].id, event);
+                    return project(rows[0]);
+                });
+            } catch (error) { return mapDuplicate(error); }
+        },
+        async getAccess(orgId, projectId, userId) {
+            const { rows } = await q(`${accessSelect("$3")} where p.org_id = $1 and p.id = $2`, [orgId, projectId, userId]);
+            return access(rows[0]);
+        },
+        async listProjects({ orgId, userId, all, status, limit, after }) {
+            const { rows } = await q(
+                `select * from (${accessSelect("$2")} where p.org_id = $1) x
+                  where ($3::text is null or x.status = $3)
+                    and ($4::timestamptz is null or (x.created_at, x.id) < ($4, $5::uuid))
+                    and ($6 or x.direct_role is not null or cardinality(x.team_roles) > 0)
+                  order by x.created_at desc, x.id desc limit $7`,
+                [orgId, userId, status ?? null, after?.createdAt ?? null, after?.id ?? null, Boolean(all), limit]);
+            return rows.map(access);
+        },
+        async updateProject({ orgId, projectId, patch, event }) {
+            return tx(async (c) => {
+                const { rows } = await c.query(
+                    `update projects set name = coalesce($3, name), description = coalesce($4, description)
+                      where org_id = $1 and id = $2 returning *`, [orgId, projectId, patch.name ?? null, patch.description ?? null]);
+                if (!rows[0]) return null;
+                await logEvent(c, orgId, projectId, event);
+                return project(rows[0]);
+            });
+        },
+        async setProjectStatus({ orgId, projectId, status, now, event }) {
+            return tx(async (c) => {
+                const { rows } = await c.query(
+                    "update projects set status = $3, archived_at = $4 where org_id = $1 and id = $2 returning *",
+                    [orgId, projectId, status, status === "archived" ? now : null]);
+                if (!rows[0]) return null;
+                await logEvent(c, orgId, projectId, event);
+                return project(rows[0]);
+            });
+        },
+
+        // ---- project members ----
+        async listProjectMembers(orgId, projectId) {
+            const { rows } = await q(
+                `select pm.*, u.username from project_members pm join users u on u.id = pm.user_id
+                  where pm.org_id = $1 and pm.project_id = $2 order by pm.added_at, u.username`, [orgId, projectId]);
+            return rows.map(projectMember);
+        },
+        async getProjectMember(orgId, projectId, userId) {
+            const { rows } = await q(
+                `select pm.*, u.username from project_members pm join users u on u.id = pm.user_id
+                  where pm.org_id = $1 and pm.project_id = $2 and pm.user_id = $3`, [orgId, projectId, userId]);
+            return rows[0] ? projectMember(rows[0]) : null;
+        },
+        async addProjectMember({ orgId, projectId, userId, role, event }) {
+            try {
+                return await tx(async (c) => {
+                    const r = await c.query(
+                        `insert into project_members (project_id, org_id, user_id, role) values ($1, $2, $3, $4)
+                         on conflict do nothing`, [projectId, orgId, userId, role]);
+                    if (!r.rowCount) return "exists";
+                    await logEvent(c, orgId, projectId, event);
+                    return "added";
+                });
+            } catch (error) {
+                if (error?.code === FOREIGN_KEY_VIOLATION) return "missing";
+                throw error;
+            }
+        },
+        async setProjectMemberRole({ orgId, projectId, userId, role, event }) {
+            return tx(async (c) => {
+                const r = await c.query("update project_members set role = $4 where org_id = $1 and project_id = $2 and user_id = $3", [orgId, projectId, userId, role]);
+                if (r.rowCount) await logEvent(c, orgId, projectId, event);
+                return r.rowCount === 1;
+            });
+        },
+        async removeProjectMember({ orgId, projectId, userId, event }) {
+            return tx(async (c) => {
+                const r = await c.query("delete from project_members where org_id = $1 and project_id = $2 and user_id = $3", [orgId, projectId, userId]);
+                if (r.rowCount) await logEvent(c, orgId, projectId, event);
+                return r.rowCount === 1;
+            });
+        },
+
+        // ---- team assignments ----
+        async listProjectTeams(orgId, projectId) {
+            const { rows } = await q(
+                `select pt.*, t.name as team_name, (select count(*)::int from team_members tm where tm.team_id = t.id) as member_count
+                   from project_teams pt join teams t on t.id = pt.team_id
+                  where pt.org_id = $1 and pt.project_id = $2 order by pt.assigned_at, t.name`, [orgId, projectId]);
+            return rows.map((r) => ({
+                projectId: r.project_id, teamId: r.team_id, orgId: r.org_id, role: r.role, assignedAt: r.assigned_at,
+                teamName: r.team_name, memberCount: r.member_count
+            }));
+        },
+        async assignTeam({ orgId, projectId, teamId, role, event }) {
+            try {
+                return await tx(async (c) => {
+                    const r = await c.query(
+                        `insert into project_teams (project_id, team_id, org_id, role) values ($1, $2, $3, $4)
+                         on conflict do nothing`, [projectId, teamId, orgId, role]);
+                    if (!r.rowCount) return "exists";
+                    await logEvent(c, orgId, projectId, event);
+                    return "added";
+                });
+            } catch (error) {
+                // The composite foreign key (team_id, org_id) rejects a team from another organization.
+                if (error?.code === FOREIGN_KEY_VIOLATION) return "missing";
+                throw error;
+            }
+        },
+        async setTeamAssignmentRole({ orgId, projectId, teamId, role, event }) {
+            return tx(async (c) => {
+                const r = await c.query("update project_teams set role = $4 where org_id = $1 and project_id = $2 and team_id = $3", [orgId, projectId, teamId, role]);
+                if (r.rowCount) await logEvent(c, orgId, projectId, event);
+                return r.rowCount === 1;
+            });
+        },
+        async unassignTeam({ orgId, projectId, teamId, event }) {
+            return tx(async (c) => {
+                const r = await c.query("delete from project_teams where org_id = $1 and project_id = $2 and team_id = $3", [orgId, projectId, teamId]);
+                if (r.rowCount) await logEvent(c, orgId, projectId, event);
+                return r.rowCount === 1;
+            });
+        },
+
+        // ---- history ----
+        async listEvents({ orgId, projectId, limit, before }) {
+            const { rows } = await q(
+                `select e.*, u.username as actor_name from project_events e left join users u on u.id = e.actor_id
+                  where e.org_id = $1 and e.project_id = $2 and ($3::bigint is null or e.id < $3)
+                  order by e.id desc limit $4`, [orgId, projectId, before ?? null, limit]);
+            return rows.map(eventRow);
+        },
+
+        // Foreign keys with ON DELETE CASCADE already do this; kept so the service can call both repositories alike.
+        async purgeUser() {},
+        async purgeOrg() {}
+    };
+}
