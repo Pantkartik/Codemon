@@ -1,20 +1,10 @@
 import express from "express";
-import { isDatabaseUnavailable, isDatabaseMisconfigured, describeError } from "../db/pool.js";
 import { APP_URL } from "../config.js";
-import { AppError, badRequest, notFound } from "./errors.js";
+import { badRequest } from "./errors.js";
 import { createRateLimiter } from "../rateLimit.js";
+import { UUID, handler, idParam, errorHandler } from "../http.js";
 
 const MINUTE = 60_000;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-// Express 4 does not catch async rejections; this adapter does.
-const handler = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).then(
-    (result) => { if (!res.headersSent) res.json(result ?? { ok: true }); },
-    next
-);
-
-// Malformed ids are treated as "not found", never as a 500.
-const idParam = (isValidId) => (_req, _res, next, value) => (isValidId(value) ? next() : next(notFound()));
 
 /**
  * Mounts under /api/orgs. `requireAuth` must set req.authUser = { userId, username }.
@@ -71,20 +61,7 @@ export function createOrgRouter({ service, requireAuth, limits = {}, isValidId =
         }));
     router.delete("/:orgId/invites/:inviteId", handler((req) => service.revokeInvite(me(req), req.params.orgId, req.params.inviteId)));
 
-    // eslint-disable-next-line no-unused-vars
-    router.use((error, _req, res, _next) => {
-        if (error instanceof AppError) return res.status(error.status).json({ code: error.code, message: error.message });
-        if (isDatabaseMisconfigured(error)) {
-            console.error(`org router: database misconfigured: ${describeError(error)}`);
-            return res.status(503).json({ code: "unavailable", message: "The server database is not configured correctly." });
-        }
-        if (isDatabaseUnavailable(error)) {
-            console.error(`org router: database unavailable: ${describeError(error)}`);
-            return res.status(503).json({ code: "unavailable", message: "The database is unavailable. Try again shortly." });
-        }
-        console.error("org router error", error);
-        return res.status(500).json({ code: "internal", message: "Something went wrong." });
-    });
+    router.use(errorHandler("org router"));
 
     return router;
 }

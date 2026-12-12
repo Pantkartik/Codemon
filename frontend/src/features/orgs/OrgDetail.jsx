@@ -1,9 +1,17 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import "../collab/collab.css";
+import { createCollabApi } from "../collab/api";
+import ProjectsPanel from "../collab/ProjectsPanel";
+import TeamsPanel from "../collab/TeamsPanel";
 import { canActOn, canDeleteOrg, canDemote, canManage, canPromote, roleLabel } from "./permissions";
 
 const copy = (text) => navigator.clipboard?.writeText(text);
 
-export default function OrgDetail({ api, org, self, onChanged, onOpenWorkspace }) {
+const TABS = [["overview", "Overview"], ["projects", "Projects"], ["teams", "Teams"]];
+
+export default function OrgDetail({ api, getToken, org, self, onChanged, onOpenWorkspace }) {
+  const [tab, setTab] = useState("overview");
+  const collabApi = useMemo(() => createCollabApi(getToken, org.id), [getToken, org.id]);
   const [detail, setDetail] = useState(org);
   const [members, setMembers] = useState([]);
   const [invites, setInvites] = useState([]);
@@ -69,6 +77,18 @@ export default function OrgDetail({ api, org, self, onChanged, onOpenWorkspace }
           {error && <p role="alert" className="org-error" style={{ marginTop: 12 }}>{error}</p>}
         </div>
       </section>
+
+      <nav className="collab-nav" role="tablist" aria-label="Organization sections">
+        {TABS.map(([id, label]) => (
+          <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}>{label}</button>
+        ))}
+      </nav>
+
+      {tab === "projects" && <ProjectsPanel api={collabApi} org={org} orgMembers={members} />}
+      {tab === "teams" && <TeamsPanel api={collabApi} org={org} orgMembers={members} self={self} />}
+
+      {tab === "overview" && (
+        <>
 
       {manage && (
         <section className="org-panel">
@@ -168,6 +188,8 @@ export default function OrgDetail({ api, org, self, onChanged, onOpenWorkspace }
           {canDeleteOrg(org.role) && <button className="org-btn org-btn-danger" onClick={deleteOrg}>Delete organization</button>}
         </div>
       </section>
+        </>
+      )}
     </>
   );
 }
