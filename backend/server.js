@@ -7,7 +7,10 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import authRouter, { requireAccessToken, verifyAccessToken, ensureAuthDatabase, findUserByUsername } from "./auth.js";
 import { createOrgService } from "./src/orgs/service.js";
-import { createMongoRepository } from "./src/orgs/repository.mongo.js";
+import { createPgRepository } from "./src/orgs/repository.pg.js";
+import { getPool } from "./src/db/pool.js";
+import { runMigrations } from "./src/db/migrate.js";
+import { createYjsPostgresPersistence } from "./src/db/yjsPersistence.js";
 import { createOrgRouter } from "./src/orgs/router.js";
 import { attachDocumentAuthorization } from "./src/realtime.js";
 
@@ -22,8 +25,13 @@ app.use(express.json({ limit: '100kb' }))
 app.use(cookieParser())
 app.use('/api/auth', authRouter)
 
-const orgService = createOrgService({ repo: createMongoRepository(), findUserByUsername })
+const orgService = createOrgService({ repo: createPgRepository(), findUserByUsername })
 const withDatabase = (req, res, next) => ensureAuthDatabase().then(() => next(), (error) => res.status(error.status || 503).json({ message: error.message }))
+// Opt-in: apply pending SQL migrations at boot (otherwise run `npm run migrate`).
+if (process.env.AUTO_MIGRATE === "true") {
+    runMigrations().then((applied) => applied.length && console.log(`migrations applied: ${applied.join(", ")}`))
+        .catch((error) => console.error("migration failed:", error.message))
+}
 app.use('/api/orgs', createOrgRouter({ service: orgService, requireAuth: [requireAccessToken, withDatabase] }))
 
 // Room Management
@@ -145,6 +153,11 @@ const ySocketIO=new YSocketIO(io, {
         try { verifyAccessToken(handshake.auth?.token); return true; } catch { return false; }
     }
 })
+if (process.env.DATABASE_URL) {
+    // y-socket.io only exposes LevelDB publicly; its `persistence` slot accepts any
+    // object with the same shape, which is how Postgres plugs in.
+    ySocketIO.persistence = createYjsPostgresPersistence(getPool())
+}
 ySocketIO.initialize()
 attachDocumentAuthorization({
     ySocketIO,
