@@ -75,7 +75,11 @@ const UNAVAILABLE = new Set(["ECONNREFUSED", "ENOTFOUND", "ETIMEDOUT", "ECONNRES
 export const isDatabaseUnavailable = (error) =>
     UNAVAILABLE.has(error?.code) || /timeout exceeded when trying to connect|self[- ]signed certificate|unable to verify the first certificate|certificate has expired/i.test(error?.message ?? "");
 
-export const isDatabaseMisconfigured = (error) => error?.code === "DB_CONFIG";
+// Wrong credentials or database name are configuration problems, not outages.
+const DB_AUTH_CODES = new Set(["28P01", "28000", "3D000"]);
+export const isDatabaseMisconfigured = (error) =>
+    error?.code === "DB_CONFIG" || DB_AUTH_CODES.has(error?.code) ||
+    /password authentication failed|tenant or user not found|SCRAM|no pg_hba\.conf entry/i.test(error?.message ?? "");
 
 // Safe to log: error code and message only. pg errors never include the connection string.
 export const describeError = (error) =>

@@ -182,7 +182,7 @@ function handleAuthError(res, error, message) {
     // Clients get a generic message; the real reason goes to the server log.
     if (isDatabaseMisconfigured(error)) {
         console.error(`[auth] ${message} database misconfigured: ${describeError(error)}`);
-        return res.status(503).json({ message: "The server database is not configured correctly." });
+        return res.status(503).json({ message: "The server could not sign in to its database. Check DATABASE_URL in backend/.env." });
     }
     if (isDatabaseUnavailable(error)) {
         console.error(`[auth] ${message} database unavailable: ${describeError(error)}`);
