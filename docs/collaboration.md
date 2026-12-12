@@ -121,6 +121,14 @@ Every change writes a `milestone.*` or `task.*` entry to `project_events` in the
 
 API (under `/api/orgs/:orgId/projects/:projectId/milestones`): `GET ?status=open|closed|all` (paginated), `POST`, `GET/PATCH/DELETE /:id`, `POST /:id/close`, `POST /:id/reopen`, `GET/POST /:id/tasks`, `PATCH/DELETE /:id/tasks/:taskId` (`{ title?, done? }`). Soft caps: 100 milestones per project, 100 tasks per milestone.
 
+## Timeline (phase 4)
+
+The Timeline tab reads the append-only `project_events` log that every phase already writes in the same transaction as the change, so nothing new is stored and history cannot drift from reality. It shows the milestone schedule (due dates, overdue and progress, computed) above the history grouped by UTC day.
+
+`GET /projects/:id/events` gains filters, all optional and applied after the access check, so they can only narrow what the caller may already read: `category` (`project`, `people`, `milestones`, `bugs`; matched by event type prefix), `actorId`, `from` and `to` (`YYYY-MM-DD`, UTC, both days inclusive). Paging is still keyset on the event id, so filtered pages have no gaps or repeats.
+
+Deferred: a Gantt-style graphical timeline, per-bug or per-milestone filters on the project page, and exporting history.
+
 ## API
 
 All under `/api/orgs/:orgId`, `Authorization: Bearer <token>`, errors `{ code, message }`. Lists return `{ items, nextCursor }` and accept `limit` (default 25, max 100) and `cursor`.
@@ -131,7 +139,7 @@ All under `/api/orgs/:orgId`, `Authorization: Bearer <token>`, errors `{ code, m
 | `POST /projects` | `{ name, key, description }` (org admin) |
 | `GET /projects/:id`, `PATCH /projects/:id` | Detail with `myRole`; edit name or description (lead) |
 | `POST /projects/:id/archive`, `/unarchive` | Lead |
-| `GET /projects/:id/events?before=` | History, newest first |
+| `GET /projects/:id/events?before=&category=&actorId=&from=&to=` | History, newest first, filterable |
 | `GET/POST /projects/:id/members`, `PATCH/DELETE .../members/:userId` | `{ userId, role }` |
 | `GET/POST /projects/:id/teams`, `PATCH/DELETE .../teams/:teamId` | `{ teamId, role }` |
 | `GET/POST /teams`, `GET/PATCH/DELETE /teams/:id` | Team directory (any member reads; org admin writes) |
