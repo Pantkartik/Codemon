@@ -215,7 +215,9 @@ createdb codemon_test
 TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/codemon_test npm test   # 56 tests
 ```
 
-Never point `TEST_DATABASE_URL` at your Supabase project. `cd frontend && npm test` runs the frontend unit tests.
+Never point `TEST_DATABASE_URL` at your Supabase project.
+
+Troubleshooting registration: a 503 from `/api/auth/register` has several distinct causes, and the server log (terminal running `npm run dev`) names the real one: a line starting `[auth]` with the error code and message. `Email verification is not configured` means `EMAIL_USER` and `EMAIL_PASS` are missing in `backend/.env` (registration sends a one-time code by email; for Gmail use an app password). `database unavailable` with a code such as `ECONNREFUSED` or a certificate message points at `DATABASE_URL` or `DATABASE_SSL_CA`. `cd frontend && npm test` runs the frontend unit tests.
 
 `backend/.env` is loaded automatically (Node 20.12 or newer) by both `npm run dev` and `npm run migrate`, from any working directory. Real environment variables take precedence over the file, so hosting platforms need no `.env`. Restart the server after editing it.
 

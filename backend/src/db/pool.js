@@ -21,11 +21,13 @@ export function getPool() {
     if (!url) {
         const error = new Error("Database is not configured: set DATABASE_URL in backend/.env (see .env.example).");
         error.status = 503;
+        error.code = "DB_CONFIG";
         throw error;
     }
     if (/\[YOUR-DATABASE-PASSWORD\]|<project-ref>|<password>/.test(url)) {
         const error = new Error("DATABASE_URL still contains a placeholder. Replace [YOUR-DATABASE-PASSWORD] and <project-ref> with your real values in backend/.env.");
         error.status = 503;
+        error.code = "DB_CONFIG";
         throw error;
     }
     pool = new pg.Pool({
@@ -46,8 +48,18 @@ export async function closePool() {
 }
 
 const UNAVAILABLE = new Set(["ECONNREFUSED", "ENOTFOUND", "ETIMEDOUT", "ECONNRESET", "57P01", "57P03", "08006", "08001"]);
+
+// Connectivity problems only. Deliberately NOT keyed on `status === 503`: other
+// subsystems (for example the mailer) also use 503, and treating them as
+// database outages hides the real cause.
 export const isDatabaseUnavailable = (error) =>
-    error?.status === 503 || UNAVAILABLE.has(error?.code) || /timeout exceeded when trying to connect/i.test(error?.message ?? "");
+    UNAVAILABLE.has(error?.code) || /timeout exceeded when trying to connect|self[- ]signed certificate|unable to verify the first certificate|certificate has expired/i.test(error?.message ?? "");
+
+export const isDatabaseMisconfigured = (error) => error?.code === "DB_CONFIG";
+
+// Safe to log: error code and message only. pg errors never include the connection string.
+export const describeError = (error) =>
+    `${error?.code ?? "no-code"}: ${error?.message ?? String(error)}${error?.cause ? ` (cause ${error.cause.code ?? "no-code"}: ${error.cause.message})` : ""}`;
 
 // Runs `fn(client)` inside a transaction. Rolls back on any error.
 export async function withTransaction(fn, db = getPool()) {
