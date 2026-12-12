@@ -21,6 +21,8 @@ export function createMemoryCollabRepository() {
     const projects = new Map();
     const projectMembers = new Map(); // `${projectId}:${userId}`
     const projectTeams = new Map(); // `${projectId}:${teamId}`
+    const milestones = new Map();
+    const tasks = new Map();
     const events = [];
     let eventSeq = 0;
 
@@ -38,6 +40,10 @@ export function createMemoryCollabRepository() {
 
     const teamView = (t) => ({ ...t, memberCount: [...teamMembers.values()].filter((m) => m.teamId === t.id).length });
     const projectView = (p) => ({ ...p });
+    const milestoneView = (m) => {
+        const mine = [...tasks.values()].filter((t) => t.milestoneId === m.id);
+        return { ...m, taskTotal: mine.length, taskDone: mine.filter((t) => t.done).length };
+    };
 
     function accessRow(project, userId) {
         const direct = projectMembers.get(k(project.id, userId));
@@ -210,6 +216,92 @@ export function createMemoryCollabRepository() {
             return true;
         },
 
+        // ---- milestones ----
+        async countMilestones(orgId, projectId) {
+            return [...milestones.values()].filter((m) => m.orgId === orgId && m.projectId === projectId).length;
+        },
+        async createMilestone({ orgId, projectId, title, description, dueDate, createdBy, event }) {
+            const m = { id: randomUUID(), orgId, projectId, title, description, dueDate: dueDate ?? null, status: "open", createdBy, createdAt: new Date(), closedAt: null };
+            milestones.set(m.id, m);
+            record(orgId, projectId, event && { ...event, payload: { ...event.payload, milestoneId: m.id } });
+            return milestoneView(m);
+        },
+        async getMilestone(orgId, projectId, milestoneId) {
+            const m = milestones.get(milestoneId);
+            return m && m.orgId === orgId && m.projectId === projectId ? milestoneView(m) : null;
+        },
+        async listMilestones({ orgId, projectId, status, limit, after }) {
+            return [...milestones.values()]
+                .filter((m) => m.orgId === orgId && m.projectId === projectId && (!status || m.status === status))
+                .filter(afterCursor(after)).sort(byNewest).slice(0, limit).map(milestoneView);
+        },
+        // patch.dueDate: undefined leaves it alone, null clears it.
+        async updateMilestone({ orgId, projectId, milestoneId, patch, event }) {
+            const m = milestones.get(milestoneId);
+            if (!m || m.orgId !== orgId || m.projectId !== projectId) return null;
+            if (patch.title !== undefined) m.title = patch.title;
+            if (patch.description !== undefined) m.description = patch.description;
+            if (patch.dueDate !== undefined) m.dueDate = patch.dueDate;
+            record(orgId, projectId, event);
+            return milestoneView(m);
+        },
+        async setMilestoneStatus({ orgId, projectId, milestoneId, status, now, event }) {
+            const m = milestones.get(milestoneId);
+            if (!m || m.orgId !== orgId || m.projectId !== projectId) return null;
+            m.status = status;
+            m.closedAt = status === "closed" ? now : null;
+            record(orgId, projectId, event);
+            return milestoneView(m);
+        },
+        async deleteMilestone({ orgId, projectId, milestoneId, event }) {
+            const m = milestones.get(milestoneId);
+            if (!m || m.orgId !== orgId || m.projectId !== projectId) return false;
+            for (const [id, t] of tasks) if (t.milestoneId === milestoneId) tasks.delete(id);
+            milestones.delete(milestoneId);
+            record(orgId, projectId, event);
+            return true;
+        },
+
+        // ---- milestone tasks ----
+        async countTasks(orgId, milestoneId) {
+            return [...tasks.values()].filter((t) => t.orgId === orgId && t.milestoneId === milestoneId).length;
+        },
+        async listTasks(orgId, projectId, milestoneId) {
+            const m = milestones.get(milestoneId);
+            if (!m || m.orgId !== orgId || m.projectId !== projectId) return [];
+            return [...tasks.values()].filter((t) => t.milestoneId === milestoneId).sort((a, b) => (a.createdAt - b.createdAt) || (a.id < b.id ? -1 : 1)).map(copy);
+        },
+        async createTask({ orgId, projectId, milestoneId, title, createdBy, event }) {
+            const m = milestones.get(milestoneId);
+            if (!m || m.orgId !== orgId || m.projectId !== projectId) return null;
+            const t = { id: randomUUID(), orgId, milestoneId, title, done: false, doneAt: null, doneBy: null, createdBy, createdAt: new Date() };
+            tasks.set(t.id, t);
+            record(orgId, projectId, event);
+            return copy(t);
+        },
+        async getTask(orgId, projectId, milestoneId, taskId) {
+            const m = milestones.get(milestoneId);
+            const t = tasks.get(taskId);
+            return m && t && m.orgId === orgId && m.projectId === projectId && t.milestoneId === milestoneId ? copy(t) : null;
+        },
+        async updateTask({ orgId, projectId, milestoneId, taskId, patch, userId, now, event }) {
+            const m = milestones.get(milestoneId);
+            const t = tasks.get(taskId);
+            if (!m || !t || m.orgId !== orgId || m.projectId !== projectId || t.milestoneId !== milestoneId) return null;
+            if (patch.title !== undefined) t.title = patch.title;
+            if (patch.done !== undefined) Object.assign(t, patch.done ? { done: true, doneAt: now, doneBy: userId } : { done: false, doneAt: null, doneBy: null });
+            record(orgId, projectId, event);
+            return copy(t);
+        },
+        async deleteTask({ orgId, projectId, milestoneId, taskId, event }) {
+            const m = milestones.get(milestoneId);
+            const t = tasks.get(taskId);
+            if (!m || !t || m.orgId !== orgId || m.projectId !== projectId || t.milestoneId !== milestoneId) return false;
+            tasks.delete(taskId);
+            record(orgId, projectId, event);
+            return true;
+        },
+
         // ---- history ----
         // Newest first. `before` is an event id: returns events strictly older.
         async listEvents({ orgId, projectId, limit, before }) {
@@ -228,6 +320,7 @@ export function createMemoryCollabRepository() {
         async purgeOrg(orgId) {
             for (const [id, t] of teams) if (t.orgId === orgId) teams.delete(id);
             for (const [id, p] of projects) if (p.orgId === orgId) projects.delete(id);
+            for (const map of [milestones, tasks]) for (const [id, row] of map) if (row.orgId === orgId) map.delete(id);
             for (const map of [teamMembers, projectMembers, projectTeams]) for (const [key, row] of map) if (row.orgId === orgId) map.delete(key);
             for (let i = events.length - 1; i >= 0; i -= 1) if (events[i].orgId === orgId) events.splice(i, 1);
         }

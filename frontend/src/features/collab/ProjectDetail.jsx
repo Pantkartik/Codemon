@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { PROJECT_ROLES, TEAM_ASSIGNMENT_ROLES, canManageProject, projectRoleLabel } from "./permissions";
 import { describeEvent } from "./events";
 import { useAction } from "./useAction";
+import MilestonesSection from "./MilestonesSection";
 
 export default function ProjectDetail({ api, org, orgMembers, projectId, onBack }) {
   const [project, setProject] = useState(null);
@@ -93,6 +94,8 @@ export default function ProjectDetail({ api, org, orgMembers, projectId, onBack 
           {error && <p role="alert" className="org-error" style={{ marginTop: 12 }}>{error}</p>}
         </div>
       </section>
+
+      <MilestonesSection api={api} projectId={projectId} role={project.myRole} locked={archived} onChanged={load} />
 
       <section className="org-panel">
         <div className="org-panel-head"><span className="org-panel-title">People</span></div>

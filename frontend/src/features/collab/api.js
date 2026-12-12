@@ -37,6 +37,17 @@ export function createCollabApi(getToken, orgId) {
     setTeamAssignmentRole: (id, teamId, role) => call("PATCH", `/projects/${id}/teams/${teamId}`, { role }),
     unassignTeam: (id, teamId) => call("DELETE", `/projects/${id}/teams/${teamId}`),
 
+    milestones: (id, params = {}) => call("GET", `/projects/${id}/milestones${qs(params)}`),
+    createMilestone: (id, input) => call("POST", `/projects/${id}/milestones`, input),
+    updateMilestone: (id, mid, input) => call("PATCH", `/projects/${id}/milestones/${mid}`, input),
+    closeMilestone: (id, mid) => call("POST", `/projects/${id}/milestones/${mid}/close`),
+    reopenMilestone: (id, mid) => call("POST", `/projects/${id}/milestones/${mid}/reopen`),
+    deleteMilestone: (id, mid) => call("DELETE", `/projects/${id}/milestones/${mid}`),
+    tasks: (id, mid) => call("GET", `/projects/${id}/milestones/${mid}/tasks`),
+    addTask: (id, mid, title) => call("POST", `/projects/${id}/milestones/${mid}/tasks`, { title }),
+    setTaskDone: (id, mid, tid, done) => call("PATCH", `/projects/${id}/milestones/${mid}/tasks/${tid}`, { done }),
+    deleteTask: (id, mid, tid) => call("DELETE", `/projects/${id}/milestones/${mid}/tasks/${tid}`),
+
     teams: (params = {}) => call("GET", `/teams${qs(params)}`),
     createTeam: (input) => call("POST", "/teams", input),
     team: (id) => call("GET", `/teams/${id}`),
