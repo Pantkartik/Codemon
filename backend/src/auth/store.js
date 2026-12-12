@@ -10,17 +10,19 @@ const user = (r) => r && {
 const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 const q = (text, params) => getPool().query(text, params);
 
-export async function createUser({ username, email, passwordHash }) {
+export async function createUser({ username, email, passwordHash, isVerified = false }) {
     const { rows } = await q(
-        "insert into users (username, email, password_hash) values ($1, $2, $3) returning *",
-        [username, email, passwordHash]
+        "insert into users (username, email, password_hash, is_verified) values ($1, $2, $3, $4) returning *",
+        [username, email, passwordHash, isVerified]
     );
     return user(rows[0]);
 }
 export const findUserById = async (id) => user((await q("select * from users where id = $1", [id])).rows[0]);
 export const findUserByEmail = async (email) => user((await q("select * from users where email = $1", [email])).rows[0]);
-export const findVerifiedUserByUsername = async (username) =>
-    user((await q("select * from users where username = $1 and is_verified", [username])).rows[0]);
+// `requireVerified` follows REQUIRE_EMAIL_VERIFICATION: when verification is off,
+// every account is considered active.
+export const findActiveUserByUsername = async (username, requireVerified = true) =>
+    user((await q("select * from users where username = $1 and (is_verified or not $2)", [username, requireVerified])).rows[0]);
 export const findUserByIdentifier = async (identifier) =>
     user((await q("select * from users where email = $1 or username = $2 limit 1", [identifier.toLowerCase(), identifier])).rows[0]);
 export const markVerified = (id) => q("update users set is_verified = true, updated_at = now() where id = $1", [id]);
