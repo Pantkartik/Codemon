@@ -197,6 +197,27 @@ Who we defend against: (1) someone who steals a token (XSS, a log, a shared mach
 
 `localStorage` is readable by any script on the page, so one XSS exfiltrates a long-lived credential. A cookie is invisible to scripts but sent automatically, which creates CSRF. Splitting the roles gets most of both: the long-lived credential (refresh token) is an httpOnly SameSite=Strict cookie that scripts cannot read, and the short-lived one lives in memory. The remaining risk is an XSS acting as the user while the page is open; that is what the CSP and the short lifetime limit, and it is why input escaping in the editor still matters.
 
+### Several accounts in one browser (per-tab sessions)
+
+A browser profile has one cookie jar, so a single refresh cookie made every tab the same user: signing in as B in a second tab overwrote A's cookie, and A's next refresh, reload or socket reconnect silently became B (joining an organization then used the wrong identity too). Only the cookie was shared; REST and sockets already identify the caller by the bearer access token alone, including the join, remove, promote and delete endpoints.
+
+Behaviour now: **each tab owns its own session.** The tab keeps a random id in `sessionStorage`, sends it as `X-Tab-Id` on `/api/auth/*`, and the server names the refresh cookie `rt_<tabId>` (still `httpOnly`, `SameSite=Strict`, rotating, reuse-detected, revocable). Two tabs can be signed in as two users at once and never overwrite each other. The org join flow uses the access token of the tab that clicked.
+
+| Chosen | Why | Rejected |
+| --- | --- | --- |
+| Per-tab cookie name keyed by a tab id | Keeps the refresh token out of JavaScript and all hardening properties unchanged | Refresh token in `sessionStorage`: any XSS could exfiltrate it |
+| No cross-tab identity sync | Each tab is independent by design | "Signed in as X in another tab" prompt: unnecessary once tabs cannot affect each other |
+
+Limits to know:
+- A **new tab starts signed out** (it has no id and so no cookie). Reload keeps the session; closing the tab abandons it. Its cookie lives until the refresh expiry and the server row until `deleteStaleSessions`, or until you sign out, which clears both.
+- A duplicated tab copies `sessionStorage`; tabs ask each other over `BroadcastChannel` and the copy takes a new id (so it starts signed out too). Browsers without `BroadcastChannel` may share a session in that one case.
+- The tab id is a label, not a secret; the cookie value authenticates. The server accepts only `[A-Za-z0-9_-]{16,64}` so it cannot be used to craft cookie names.
+- Each signed-in tab adds one small cookie (browsers allow roughly 180 per site). Clients that send no tab id (curl, scripts) keep the single legacy `refreshToken` cookie. Cookies from before this change are ignored: sign in once more.
+- "Sign out everywhere" revokes all of a user's sessions, in every tab.
+- As defence in depth, a refresh that returns a different user than the tab started with signs the tab out instead of switching.
+
+Tests: `backend/test/auth-tabs.test.js` (two tabs, one cookie jar, DB needed) and `frontend/src/features/auth/tabSession.test.js`.
+
 ### Evaluating it
 
 `backend/test/auth-security.test.js` covers each property above: alg=none, other algorithms, tampered payload and signature, expiry, wrong issuer, audience and type, rotation, reuse detection, the benign two-tab race, absolute lifetime, legacy sessions, GET refresh, CSRF origins, logout, per-device revoke, logout-all, enumeration, per IP rate limit, client and distributed lockout, input validation, legacy password upgrade, socket expiry and reauth, and that no secret reaches a response or a log. DB tests need `TEST_DATABASE_URL`.
