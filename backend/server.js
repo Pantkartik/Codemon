@@ -23,6 +23,7 @@ import { createCollabService } from "./src/collab/service.js";
 import { createPgCollabRepository } from "./src/collab/repository.pg.js";
 import { createCollabRouter, createNotificationRouter } from "./src/collab/router.js";
 import { attachDocumentAuthorization, enforceAwarenessIdentity } from "./src/realtime.js";
+import { enforceFileTreeIntegrity } from "./src/collab/fileTree.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -219,6 +220,7 @@ if (process.env.DATABASE_URL) {
 ySocketIO.initialize()
 watchRevocations({ authEvents, io, ySocketIO })
 enforceAwarenessIdentity(ySocketIO)
+enforceFileTreeIntegrity(ySocketIO, { onReject: ({ map, paths }) => console.warn(`rejected ${paths.length} invalid ${map} path(s) from a collaborator`) })
 attachDocumentAuthorization({
     ySocketIO,
     verifyAccessToken,
