@@ -4,7 +4,7 @@ import express from "express";
 import cookieParser from "cookie-parser";
 import { TEST_DATABASE_URL, testPool } from "./helpers.js";
 import * as store from "../src/auth/store.js";
-import { createHash } from "node:crypto";
+import { hashOtp } from "../src/auth/tokens.js";
 
 const skip = !TEST_DATABASE_URL && "set TEST_DATABASE_URL";
 
@@ -84,7 +84,7 @@ test("verification on: unverified accounts are rejected and the OTP path still i
     assert.match(reg.body.message, /Email verification|verification email/i);
 
     // A known OTP is accepted exactly as before, verifies the account, and signs in.
-    await store.replaceOtp(user.email, createHash("sha256").update("123456").digest("hex"));
+    await store.replaceOtp(user.email, hashOtp(user.email, "123456"));
     assert.equal((await call("POST", "/verify-otp", { email: user.email, otp: "000000" })).status, 400);
     const ok = await call("POST", "/verify-otp", { email: user.email, otp: "123456" });
     assert.equal(ok.status, 200);

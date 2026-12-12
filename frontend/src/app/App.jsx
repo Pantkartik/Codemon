@@ -109,6 +109,7 @@ function App() {
   const [authError, setAuthError] = useState("");
   const [authMessage, setAuthMessage] = useState("");
   const [accessToken, setAccessToken] = useState(null);
+  const [tokenLifetime, setTokenLifetime] = useState(600); // seconds, as reported by the server
   const isAuthenticated = Boolean(accessToken);
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
@@ -182,6 +183,7 @@ function App() {
   const completeAuthentication = (data) => {
     accessTokenRef.current = data.accessToken;
     setAccessToken(data.accessToken);
+    if (data.expiresIn) setTokenLifetime(data.expiresIn);
     setUsername(data.user.username);
     setEmail(data.user.email);
     setPassword("");
@@ -196,7 +198,7 @@ function App() {
     let cancelled = false;
     const restoreSession = async () => {
       try {
-        const res = await fetch('/api/auth/refresh-token', { credentials: 'include' });
+        const res = await fetch('/api/auth/refresh-token', { method: 'POST', credentials: 'include' });
         const data = await res.json().catch(() => ({}));
         if (!cancelled && res.ok && data.accessToken && data.user) {
           completeAuthentication(data);
@@ -296,34 +298,55 @@ function App() {
     }
   };
 
-  useEffect(() => {
-    if (!accessToken) return;
-    const timeout = setTimeout(async () => {
+  // The refresh cookie is httpOnly and rotated on every use, so a refresh is a POST that the browser
+  // authenticates by itself. Concurrent callers share one request: two simultaneous rotations of the
+  // same cookie would look like token theft to the server.
+  const refreshInFlight = useRef(null);
+  const forceSignOut = () => {
+    accessTokenRef.current = null;
+    setAccessToken(null);
+    setView('onboarding');
+    setAuthError("Your session expired. Please sign in again.");
+  };
+  const refreshAccessToken = () => {
+    refreshInFlight.current ??= (async () => {
       try {
-        const res = await fetch('/api/auth/refresh-token', { credentials: 'include' });
+        const res = await fetch('/api/auth/refresh-token', { method: 'POST', credentials: 'include' });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || !data.accessToken) throw new Error(data.message || "Session expired.");
         accessTokenRef.current = data.accessToken;
         setAccessToken(data.accessToken);
+        if (data.expiresIn) setTokenLifetime(data.expiresIn);
         if (data.user) {
           setUsername(data.user.username);
           setEmail(data.user.email);
         }
-      } catch {
-        accessTokenRef.current = null;
-        setAccessToken(null);
-        setView('onboarding');
-        setAuthError("Your session expired. Please sign in again.");
+        return data.accessToken;
+      } finally {
+        refreshInFlight.current = null;
       }
-    }, 12 * 60 * 1000);
-    return () => clearTimeout(timeout);
-  }, [accessToken]);
+    })();
+    return refreshInFlight.current;
+  };
 
+  // Renew at 80% of the token's life, before it expires, using the lifetime the server reports.
   useEffect(() => {
     if (!accessToken) return;
-    if (socketRef.current) socketRef.current.auth = { token: accessToken };
+    const timeout = setTimeout(() => { refreshAccessToken().catch(forceSignOut); }, Math.max(10, tokenLifetime * 0.8) * 1000);
+    return () => clearTimeout(timeout);
+  }, [accessToken, tokenLifetime]);
+
+  // Live sockets only check the token when they connect, so hand them each renewed token. The server
+  // disconnects a socket whose token expires; those reconnect below.
+  useEffect(() => {
+    if (!accessToken) return;
+    if (socketRef.current) {
+      socketRef.current.auth = { token: accessToken };
+      socketRef.current.emit('reauth', accessToken);
+    }
     if (providerRef.current) {
       providerRef.current.socket.auth = { token: accessToken, roomId: activeRoomId };
+      providerRef.current.socket.emit('reauth', accessToken);
     }
   }, [accessToken, activeRoomId]);
 
@@ -358,6 +381,13 @@ function App() {
     });
     s.on('join-pending', ({ message }) => setJoinStatus(message));
     s.on('connect', onConnect);
+    // The server ends a socket when its token expires or its session is revoked, and socket.io does not
+    // auto-reconnect after a server-initiated disconnect. Try one refresh: it succeeds after an expiry and
+    // fails after a revocation, which signs the user out.
+    s.on('disconnect', (reason) => {
+      if (reason !== 'io server disconnect') return;
+      refreshAccessToken().then((token) => { s.auth = { token }; s.connect(); }, forceSignOut);
+    });
     s.on('connect_error', (error) => {
       if (pendingJoinRef.current || joinRequestRef.current) {
         pendingJoinRef.current = null;
@@ -493,6 +523,11 @@ function App() {
       auth: { token: accessTokenRef.current, roomId: activeRoomId }
     });
     providerRef.current = provider;
+    // Same rule as the main socket: reconnect with a fresh token after a server-initiated disconnect.
+    provider.socket.on('disconnect', (reason) => {
+      if (reason !== 'io server disconnect') return;
+      refreshAccessToken().then((token) => { provider.socket.auth = { token, roomId: activeRoomId }; provider.socket.connect(); }, forceSignOut);
+    });
 
     provider.awareness.setLocalStateField("user", { name: username, color: colorFor(username) });
     setAwarenessState(provider.awareness);
