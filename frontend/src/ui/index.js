@@ -6,6 +6,7 @@ export { default as Toasts } from "./Toasts";
 export { Skeleton, SkeletonRows } from "./Skeleton";
 export { default as EmptyState } from "./EmptyState";
 export { default as Banner } from "./Banner";
+export { default as ErrorBoundary } from "./ErrorBoundary.js";
 export { default as ThemeToggle } from "./ThemeToggle";
 export { useShake } from "./useShake";
 export { toast } from "./toastStore";
