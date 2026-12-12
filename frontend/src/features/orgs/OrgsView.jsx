@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import "./orgs.css";
 import { createOrgApi } from "./api";
 import OrgDetail from "./OrgDetail";
+import { Banner, Button, EmptyState, Field, Icon, SkeletonRows, ThemeToggle, toast } from "../../ui";
 import NotificationsBell from "../collab/NotificationsBell";
 
 /**
@@ -17,14 +18,18 @@ export default function OrgsView({ getToken, username, inviteToken, onInviteCons
   const [code, setCode] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [loaded, setLoaded] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
       const list = await api.list();
       setOrgs(list);
       setSelectedId((current) => (list.some((o) => o.id === current) ? current : list[0]?.id ?? null));
+      setError("");
     } catch (e) {
       setError(e.message);
+    } finally {
+      setLoaded(true);
     }
   }, [api]);
 
@@ -38,6 +43,7 @@ export default function OrgsView({ getToken, username, inviteToken, onInviteCons
         const org = await api.joinWithInvite(inviteToken);
         await refresh();
         setSelectedId(org.id);
+        toast.success(`You joined ${org.name}.`);
       } catch (e) {
         setError(e.message);
       } finally {
@@ -49,7 +55,7 @@ export default function OrgsView({ getToken, username, inviteToken, onInviteCons
   const run = async (action) => {
     setBusy(true);
     setError("");
-    try { await action(); } catch (e) { setError(e.message); } finally { setBusy(false); }
+    try { await action(); } catch (e) { setError(e.message); toast.error(e.message); } finally { setBusy(false); }
   };
 
   const create = (e) => {
@@ -59,6 +65,7 @@ export default function OrgsView({ getToken, username, inviteToken, onInviteCons
       setName("");
       await refresh();
       setSelectedId(org.id);
+      toast.success(`${org.name} created. You are the owner.`);
     });
   };
 
@@ -69,6 +76,7 @@ export default function OrgsView({ getToken, username, inviteToken, onInviteCons
       setCode("");
       await refresh();
       setSelectedId(org.id);
+      toast.success(`You joined ${org.name}.`);
     });
   };
 
@@ -82,24 +90,27 @@ export default function OrgsView({ getToken, username, inviteToken, onInviteCons
             <h1 className="org-title">Organizations</h1>
             <p className="org-sub">Signed in as {username}</p>
           </div>
-          <div className="org-row">
+          <div className="org-row" style={{ alignItems: "center" }}>
             <NotificationsBell getToken={getToken} onOpen={(n) => { setFocus({ projectId: n.projectId, bugId: n.bugId, at: Date.now() }); setSelectedId(n.orgId); }} />
-            <button className="org-btn" onClick={onBack}>Back to lobby</button>
+            <ThemeToggle />
+            <Button icon="arrow-left" onClick={onBack}>Back to lobby</Button>
           </div>
         </header>
 
-        {error && <p role="alert" className="org-error">{error}</p>}
+        {error && <Banner tone="danger" className="ui-mb" action={<Button size="sm" onClick={refresh}>Retry</Button>}>{error}</Banner>}
 
         <div className="org-grid">
           <aside>
             <section className="org-panel">
               <div className="org-panel-head"><span className="org-panel-title">Yours</span></div>
-              {orgs.length === 0 ? (
-                <p className="org-empty">You are not in any organization yet.</p>
+              {!loaded ? (
+                <SkeletonRows rows={2} label="Loading organizations" />
+              ) : orgs.length === 0 ? (
+                <EmptyState icon="building" title="No organizations yet">Create one below, or join with a code or invite link.</EmptyState>
               ) : (
-                <ul className="org-list">
-                  {orgs.map((o) => (
-                    <li key={o.id}>
+                <ul className="org-list ui-stagger">
+                  {orgs.map((o, i) => (
+                    <li key={o.id} style={{ "--i": i }}>
                       <button className="org-item" aria-current={o.id === selectedId} onClick={() => setSelectedId(o.id)}>
                         <span className="org-item-name">{o.name}</span>
                         <span className="org-item-meta">{o.memberCount}/{o.memberLimit}</span>
@@ -115,9 +126,9 @@ export default function OrgsView({ getToken, username, inviteToken, onInviteCons
               <div className="org-panel-body">
                 <div className="org-field">
                   <label className="org-label" htmlFor="org-name">Organization name</label>
-                  <input id="org-name" className="org-input" value={name} onChange={(e) => setName(e.target.value)} required minLength={3} maxLength={48} />
+                  <input id="org-name" className="org-input" value={name} onChange={(e) => setName(e.target.value)} required minLength={3} maxLength={48} placeholder="e.g. Graphic Era Labs" />
                 </div>
-                <button className="org-btn org-btn-primary" disabled={busy}>Create organization</button>
+                <Button type="submit" variant="primary" loading={busy}>Create organization</Button>
                 <p className="org-note">You become the owner and can promote admins.</p>
               </div>
             </form>
@@ -129,7 +140,7 @@ export default function OrgsView({ getToken, username, inviteToken, onInviteCons
                   <label className="org-label" htmlFor="org-code">Organization code</label>
                   <input id="org-code" className="org-input" value={code} onChange={(e) => setCode(e.target.value)} placeholder="XXXXX-XXXXX" autoComplete="off" required />
                 </div>
-                <button className="org-btn" disabled={busy}>Join</button>
+                <Button type="submit" loading={busy}>Join</Button>
                 <p className="org-note">Have an invite link instead? Open it while signed in.</p>
               </div>
             </form>
@@ -148,7 +159,7 @@ export default function OrgsView({ getToken, username, inviteToken, onInviteCons
                 onOpenWorkspace={() => onOpenWorkspace(selected)}
               />
             ) : (
-              <div className="org-panel"><p className="org-empty">Create an organization or join one to begin.</p></div>
+              <div className="org-panel">{loaded ? <EmptyState icon="building" title="Pick or create an organization">Organizations hold your projects, teams and shared workspaces.</EmptyState> : <SkeletonRows rows={4} label="Loading" />}</div>
             )}
           </section>
         </div>
