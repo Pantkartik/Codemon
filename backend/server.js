@@ -5,16 +5,26 @@ import {YSocketIO} from "y-socket.io/dist/server"
 import cookieParser from "cookie-parser"
 import path from 'path';
 import { fileURLToPath } from 'url';
-import authRouter, { requireAccessToken, verifyAccessToken } from "./auth.js";
+import authRouter, { requireAccessToken, verifyAccessToken, ensureAuthDatabase, findUserByUsername } from "./auth.js";
+import { createOrgService } from "./src/orgs/service.js";
+import { createMongoRepository } from "./src/orgs/repository.mongo.js";
+import { createOrgRouter } from "./src/orgs/router.js";
+import { attachDocumentAuthorization } from "./src/realtime.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express()
 app.use(express.static("public"))
-app.use(express.json({ limit: '50mb' }))
+// 50mb is required by the GitHub push endpoint only; everything else stays small.
+app.use('/api/github', express.json({ limit: '50mb' }))
+app.use(express.json({ limit: '100kb' }))
 app.use(cookieParser())
 app.use('/api/auth', authRouter)
+
+const orgService = createOrgService({ repo: createMongoRepository(), findUserByUsername })
+const withDatabase = (req, res, next) => ensureAuthDatabase().then(() => next(), (error) => res.status(error.status || 503).json({ message: error.message }))
+app.use('/api/orgs', createOrgRouter({ service: orgService, requireAuth: [requireAccessToken, withDatabase] }))
 
 // Room Management
 // rooms[roomId] = { type: 'public'|'private', passkey?: string, adminSocketId: string, users: Set<string> }
@@ -116,7 +126,9 @@ app.post('/api/github/push', requireAccessToken, async (req, res) => {
 
 
 const httpServer=createServer(app)
-const io=new Server(httpServer,{ cors:{ origin:"*", methods:["GET","POST"] } })
+// CLIENT_ORIGIN (comma separated) restricts cross-origin sockets; unset keeps same-origin only.
+const allowedOrigins = process.env.CLIENT_ORIGIN?.split(",").map((o) => o.trim()).filter(Boolean)
+const io=new Server(httpServer,{ cors: allowedOrigins?.length ? { origin: allowedOrigins, methods:["GET","POST"] } : undefined })
 
 io.use((socket, next) => {
     try {
@@ -128,17 +140,18 @@ io.use((socket, next) => {
 });
 
 const ySocketIO=new YSocketIO(io, {
+    // Token check only; per-document authorization happens in attachDocumentAuthorization.
     authenticate: (handshake) => {
-        try {
-            const user = verifyAccessToken(handshake.auth?.token);
-            const room = rooms.get(handshake.auth?.roomId);
-            return Boolean(room?.members.get(user.userId)?.size);
-        } catch {
-            return false;
-        }
+        try { verifyAccessToken(handshake.auth?.token); return true; } catch { return false; }
     }
 })
 ySocketIO.initialize()
+attachDocumentAuthorization({
+    ySocketIO,
+    verifyAccessToken,
+    orgService,
+    legacyRoomAccess: (user, roomId) => Boolean(rooms.get(roomId)?.members.get(user.userId)?.size)
+})
 
 function removeSocketFromRoom(socket) {
     const roomId = socket.roomId;

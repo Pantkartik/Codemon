@@ -5,6 +5,12 @@ import { useRef, useMemo, useState, useEffect } from "react";
 import * as Y from "yjs";
 import { SocketIOProvider } from "y-socket.io";
 import { io } from "socket.io-client";
+import OrgsView from "../features/orgs/OrgsView";
+import PresenceBar from "../features/presence/PresenceBar";
+import { colorFor } from "../features/presence/colors";
+import { useRemoteCursorStyles } from "../features/presence/useRemoteCursorStyles";
+
+const INVITE_PATH = /^\/join\/([\w-]{20,128})$/;
 
 // --- Helper for Folder Tree Parsing ---
 const buildFileTree = (paths) => {
@@ -109,6 +115,9 @@ function App() {
 
   // Socket & Connection
   const [socket, setSocket] = useState(null);
+  const [activeRoomLabel, setActiveRoomLabel] = useState("");
+  const [awarenessState, setAwarenessState] = useState(null);
+  const [inviteToken, setInviteToken] = useState(() => INVITE_PATH.exec(window.location.pathname)?.[1] ?? null);
   const socketRef = useRef(null);
   const accessTokenRef = useRef(null);
   const pendingJoinRef = useRef(null);
@@ -168,6 +177,7 @@ function App() {
   const yFiles = useMemo(() => ydoc.getMap("files"), [ydoc]);
   const yBlame = useMemo(() => ydoc.getMap("blame"), [ydoc]);
   const yHistory = useMemo(() => ydoc.getMap("history"), [ydoc]);
+  useRemoteCursorStyles(awarenessState);
 
   const completeAuthentication = (data) => {
     accessTokenRef.current = data.accessToken;
@@ -179,7 +189,7 @@ function App() {
     setAuthStep('credentials');
     setAuthError("");
     setAuthMessage("");
-    setView('lobby');
+    setView(INVITE_PATH.test(window.location.pathname) ? 'orgs' : 'lobby');
   };
 
   useEffect(() => {
@@ -482,7 +492,8 @@ function App() {
     });
     providerRef.current = provider;
 
-    provider.awareness.setLocalStateField("user", { name: username, color: "#60a5fa" });
+    provider.awareness.setLocalStateField("user", { name: username, color: colorFor(username) });
+    setAwarenessState(provider.awareness);
 
     const updateUsers = () => {
       const states = Array.from(provider.awareness.getStates().values());
@@ -699,14 +710,16 @@ function App() {
   };
 
   const leaveRoom = () => {
+    const wasOrgWorkspace = activeRoomId?.startsWith('org:');
     socketRef.current?.emit('leave-room');
     if (providerRef.current) providerRef.current.disconnect();
     if (bindingRef.current) bindingRef.current.destroy();
     setActiveRoomId(null);
     setPendingRequests([]);
     setIsAdmin(false);
+    setActiveRoomLabel("");
     setJoinStatus("");
-    setView('lobby');
+    setView(wasOrgWorkspace ? 'orgs' : 'lobby');
   };
 
   if (!authReady) {
@@ -780,6 +793,28 @@ function App() {
     );
   }
 
+  if (view === 'orgs') {
+    const clearInvite = () => {
+      window.history.replaceState(null, "", "/");
+      setInviteToken(null);
+    };
+    return (
+      <OrgsView
+        getToken={() => accessTokenRef.current}
+        username={username}
+        inviteToken={inviteToken}
+        onInviteConsumed={clearInvite}
+        onBack={() => setView('lobby')}
+        onOpenWorkspace={(org) => {
+          setIsAdmin(org.role !== 'member');
+          setActiveRoomLabel(org.name);
+          setActiveRoomId(`org:${org.id}`);
+          setView('workspace');
+        }}
+      />
+    );
+  }
+
   if (view === 'lobby') {
     return (
       <main className="h-screen w-full bg-[#09090b] text-zinc-200 flex flex-col p-6">
@@ -793,6 +828,7 @@ function App() {
               <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full"></span>
               {username} {email && <span className="opacity-50">({email})</span>}
             </div>
+            <button onClick={() => setView('orgs')} className="px-4 py-2 bg-zinc-800 text-zinc-100 border border-zinc-700 rounded-md font-semibold text-sm hover:bg-zinc-700 transition-colors">Organizations</button>
             <button onClick={() => setShowCreateModal(true)} className="px-4 py-2 bg-zinc-100 text-zinc-900 rounded-md font-semibold text-sm hover:bg-zinc-200 transition-colors shadow-lg">Create Room</button>
             <button onClick={handleLogout} className="text-xs text-zinc-400 hover:text-zinc-100">Sign out</button>
           </div>
@@ -909,10 +945,11 @@ function App() {
           <span className="text-zinc-700">/</span>
           <span className="text-xs font-mono text-zinc-400 flex items-center gap-2">
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-            {activeRoomId} {isAdmin && <span className="bg-rose-500/20 text-rose-400 px-1.5 py-0.5 rounded text-[10px] uppercase font-bold tracking-wider">Admin</span>}
+            {activeRoomLabel || activeRoomId} {isAdmin && <span className="bg-rose-500/20 text-rose-400 px-1.5 py-0.5 rounded text-[10px] uppercase font-bold tracking-wider">Admin</span>}
           </span>
         </div>
         <div className="flex items-center gap-3">
+          <PresenceBar users={users} self={username} />
           <button onClick={() => setShowSearch(!showSearch)} className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors border flex items-center gap-1.5 ${showSearch ? 'bg-zinc-100 text-zinc-900 border-zinc-100' : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-300 border-zinc-700'}`}>
             <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>
             Search
