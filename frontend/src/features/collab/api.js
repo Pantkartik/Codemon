@@ -48,6 +48,20 @@ export function createCollabApi(getToken, orgId) {
     setTaskDone: (id, mid, tid, done) => call("PATCH", `/projects/${id}/milestones/${mid}/tasks/${tid}`, { done }),
     deleteTask: (id, mid, tid) => call("DELETE", `/projects/${id}/milestones/${mid}/tasks/${tid}`),
 
+    mentionable: (id) => call("GET", `/projects/${id}/mentionable`),
+    bugs: (id, params = {}) => call("GET", `/projects/${id}/bugs${qs(params)}`),
+    reportBug: (id, input) => call("POST", `/projects/${id}/bugs`, input),
+    bug: (id, bid) => call("GET", `/projects/${id}/bugs/${bid}`),
+    updateBug: (id, bid, input) => call("PATCH", `/projects/${id}/bugs/${bid}`, input),
+    setBugStatus: (id, bid, status) => call("POST", `/projects/${id}/bugs/${bid}/status`, { status }),
+    bugHistory: (id, bid, params = {}) => call("GET", `/projects/${id}/bugs/${bid}/history${qs(params)}`),
+    bugComments: (id, bid, params = {}) => call("GET", `/projects/${id}/bugs/${bid}/comments${qs(params)}`),
+    addBugComment: (id, bid, body) => call("POST", `/projects/${id}/bugs/${bid}/comments`, { body }),
+    bugRequests: (id, bid) => call("GET", `/projects/${id}/bugs/${bid}/requests`),
+    requestAssignment: (id, bid, message) => call("POST", `/projects/${id}/bugs/${bid}/requests`, { message }),
+    decideAssignment: (id, bid, rid, decision) => call("POST", `/projects/${id}/bugs/${bid}/requests/${rid}/decision`, { decision }),
+    clearResolver: (id, bid) => call("DELETE", `/projects/${id}/bugs/${bid}/resolver`),
+
     teams: (params = {}) => call("GET", `/teams${qs(params)}`),
     createTeam: (input) => call("POST", "/teams", input),
     team: (id) => call("GET", `/teams/${id}`),
@@ -57,5 +71,24 @@ export function createCollabApi(getToken, orgId) {
     addTeamMember: (id, userId, role) => call("POST", `/teams/${id}/members`, { userId, role }),
     setTeamMemberRole: (id, userId, role) => call("PATCH", `/teams/${id}/members/${userId}`, { role }),
     removeTeamMember: (id, userId) => call("DELETE", `/teams/${id}/members/${userId}`),
+  };
+}
+
+/** Notifications belong to the signed-in user across organizations, so they are not under /api/orgs. */
+export function createNotificationsApi(getToken) {
+  async function call(method, path, body) {
+    const res = await fetch(`/api/notifications${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${getToken()}`, ...(body ? { "Content-Type": "application/json" } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new ApiError(res.status, data.code, data.message || "Request failed.");
+    return data;
+  }
+  return {
+    list: (unread = false) => call("GET", unread ? "?unread=true&limit=15" : "?limit=15"),
+    unreadCount: () => call("GET", "/unread-count"),
+    markRead: (ids) => call("POST", "/read", ids ? { ids } : { all: true }),
   };
 }

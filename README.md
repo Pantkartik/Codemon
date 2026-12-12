@@ -78,6 +78,10 @@ Member limit: `ORG_MEMBER_LIMIT` (default 50, in `backend/src/config.js`). Enfor
 
 Inside an organization, admins create projects and teams. A person's effective role on a project is the highest of their direct role and the roles of assigned teams they belong to; org owners and admins are implicit leads. Projects are private to participants and org admins, other organizations always get 404, archived projects are read-only, and every change is recorded in an append-only `project_events` log that the later timeline reads. Design, permission matrix, API and the deliberately deferred list are in [docs/collaboration.md](docs/collaboration.md).
 
+## Bug tracker
+
+Each project has a Bugs tab. Testers, contributors and leads report bugs (type, severity, steps, expected and actual, environment, optional code reference); everyone with access can read them and comment with `@mentions`, which notify in-app. Contributors can request to resolve a bug, a lead approves, and the approved person is shown as the resolver next to the bug key. Statuses follow a fixed workflow and every change lands in the project history. Details in [docs/collaboration.md](docs/collaboration.md).
+
 ## Joining: invite links and organization codes
 
 | | Invite link | Organization code |

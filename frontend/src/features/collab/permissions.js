@@ -10,9 +10,11 @@ export const canManageProject = (projectRole) => projectRole === "lead";
 // Leads plan milestones; contributors and leads keep checklists up to date.
 export const canContribute = (projectRole) => projectRole === "lead" || projectRole === "contributor";
 
-export const PROJECT_ROLES = ["lead", "contributor", "viewer"];
-export const TEAM_ASSIGNMENT_ROLES = ["contributor", "viewer"];
+export const PROJECT_ROLES = ["lead", "contributor", "tester", "viewer"];
+export const TEAM_ASSIGNMENT_ROLES = ["contributor", "tester", "viewer"];
+// The Code Tester's power, shared with contributors and leads. Viewers are read-only.
+export const canReportBug = (projectRole) => ["lead", "contributor", "tester"].includes(projectRole);
 export const TEAM_ROLES = ["lead", "member"];
 
-export const projectRoleLabel = (role) => ({ lead: "Lead", contributor: "Contributor", viewer: "Viewer" })[role] ?? role;
+export const projectRoleLabel = (role) => ({ lead: "Lead", contributor: "Contributor", tester: "Code Tester", viewer: "Viewer" })[role] ?? role;
 export const teamRoleLabel = (role) => ({ lead: "Lead", member: "Member" })[role] ?? role;

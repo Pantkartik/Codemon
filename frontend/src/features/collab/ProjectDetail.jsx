@@ -3,8 +3,10 @@ import { PROJECT_ROLES, TEAM_ASSIGNMENT_ROLES, canManageProject, projectRoleLabe
 import { describeEvent } from "./events";
 import { useAction } from "./useAction";
 import MilestonesSection from "./MilestonesSection";
+import BugsPanel from "./BugsPanel";
 
-export default function ProjectDetail({ api, org, orgMembers, projectId, onBack }) {
+export default function ProjectDetail({ api, org, orgMembers, projectId, initialBugId, onBack }) {
+  const [tab, setTab] = useState(initialBugId ? "bugs" : "overview");
   const [project, setProject] = useState(null);
   const [members, setMembers] = useState([]);
   const [assigned, setAssigned] = useState([]);
@@ -95,6 +97,14 @@ export default function ProjectDetail({ api, org, orgMembers, projectId, onBack 
         </div>
       </section>
 
+      <nav className="collab-nav" role="tablist" aria-label="Project sections">
+        {[["overview", "Overview"], ["bugs", "Bugs"]].map(([id, label]) => (
+          <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}>{label}</button>
+        ))}
+      </nav>
+
+      {tab === "bugs" && <BugsPanel api={api} project={project} initialBugId={initialBugId} />}
+      {tab === "overview" && <>
       <MilestonesSection api={api} projectId={projectId} role={project.myRole} locked={archived} onChanged={load} />
 
       <section className="org-panel">
@@ -183,6 +193,7 @@ export default function ProjectDetail({ api, org, orgMembers, projectId, onBack 
         </ul>
         {events.nextCursor && <div className="org-panel-body"><button className="org-btn" onClick={olderEvents}>Older</button></div>}
       </section>
+      </>}
     </>
   );
 }
