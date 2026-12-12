@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { remoteCursorCss, labelPlacement } from "./cursorCss.js";
+import { remoteCursorCss, labelPlacement, isSelf } from "./cursorCss.js";
 
 const HEAD = /yRemoteSelectionHead-(\d+)/;
 
@@ -8,7 +8,7 @@ const HEAD = /yRemoteSelectionHead-(\d+)/;
  * set per peer from awareness, and after each layout flip any label that would be
  * clipped by the editor's top or right edge (CSS alone cannot know the line).
  */
-export function useRemoteCursorStyles(awareness, editor) {
+export function useRemoteCursorStyles(awareness, editor, selfName) {
   useEffect(() => {
     if (!awareness) return undefined;
     const style = document.createElement("style");
@@ -16,7 +16,7 @@ export function useRemoteCursorStyles(awareness, editor) {
     document.head.appendChild(style);
 
     const render = () => {
-      style.textContent = remoteCursorCss(awareness.getStates(), awareness.clientID);
+      style.textContent = remoteCursorCss(awareness.getStates(), awareness.clientID, selfName);
     };
 
     let frame = 0;
@@ -29,7 +29,7 @@ export function useRemoteCursorStyles(awareness, editor) {
         const id = HEAD.exec(el.className)?.[1];
         const state = awareness.getStates().get(Number(id));
         const name = state?.user?.name;
-        if (!name) return;
+        if (!name || isSelf(name, selfName)) return;
         const labelLength = Math.min(name.length, 24) + (state.activity === "typing" ? 9 : 0);
         const r = el.getBoundingClientRect();
         const { flip, alignEnd } = labelPlacement({ headTop: r.top, headLeft: r.left, editorRect, nameLength: labelLength });
@@ -53,5 +53,5 @@ export function useRemoteCursorStyles(awareness, editor) {
       if (frame) cancelAnimationFrame(frame);
       style.remove();
     };
-  }, [awareness, editor]);
+  }, [awareness, editor, selfName]);
 }
