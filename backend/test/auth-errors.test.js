@@ -33,6 +33,7 @@ async function captureErrors(fn) {
 test("register with mail unconfigured reports the mail problem, not a database outage", { skip }, async () => {
     await testPool();
     delete process.env.EMAIL_USER; delete process.env.EMAIL_PASS;
+    process.env.REQUIRE_EMAIL_VERIFICATION = "true";
     const { post, close } = await boot();
     const tag = Date.now().toString(36);
     const { result, lines } = await captureErrors(() => post("/register", { username: `m_${tag}`, email: `${tag}@test.local`, password: "correct-horse-1" }));

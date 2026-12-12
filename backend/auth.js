@@ -1,10 +1,11 @@
-import { randomBytes, randomInt, createHash, timingSafeEqual, scrypt as scryptCallback } from "crypto";
+import { randomUUID, randomBytes, randomInt, createHash, timingSafeEqual, scrypt as scryptCallback } from "crypto";
 import { promisify } from "util";
 import express from "express";
 import jwt from "jsonwebtoken";
 import nodemailer from "nodemailer";
 import { getPool, isDatabaseUnavailable, isDatabaseMisconfigured, describeError } from "./src/db/pool.js";
 import * as store from "./src/auth/store.js";
+import { requireEmailVerification } from "./src/config.js";
 
 const router = express.Router();
 const scrypt = promisify(scryptCallback);
@@ -35,7 +36,7 @@ export async function ensureAuthDatabase() {
 }
 
 export async function findUserByUsername(username) {
-    const user = await store.findVerifiedUserByUsername(username);
+    const user = await store.findActiveUserByUsername(username, requireEmailVerification());
     return user ? { userId: user.id, username: user.username } : null;
 }
 
@@ -161,7 +162,7 @@ async function issueSession(user, res, req) {
     const secret = getJwtSecret();
     const claims = { userId: user.id, username: user.username, email: user.email };
     const accessToken = jwt.sign(claims, secret, { expiresIn: ACCESS_TOKEN_TTL });
-    const refreshToken = jwt.sign({ userId: claims.userId, email: user.email }, secret, { expiresIn: "7d" });
+    const refreshToken = jwt.sign({ userId: claims.userId, email: user.email }, secret, { expiresIn: "7d", jwtid: randomUUID() });
 
     await store.createSession({
         userId: user.id,
@@ -214,6 +215,13 @@ router.post("/register", async (req, res) => {
             return res.status(400).json({ message: "Password must be between 8 and 128 characters." });
         }
 
+        if (!requireEmailVerification()) {
+            // No email step: the account is active and the caller is signed in at once.
+            const user = await store.createUser({ username, email, passwordHash: await hashPassword(password), isVerified: true });
+            const accessToken = await issueSession(user, res, req);
+            return res.status(201).json({ message: "Account created.", accessToken, user: getSafeUser(user) });
+        }
+
         createdUser = await store.createUser({ username, email, passwordHash: await hashPassword(password) });
         try {
             await issueOtp(email);
@@ -244,6 +252,15 @@ router.post("/login", async (req, res) => {
         getJwtSecret();
         if (!user.passwordHash.startsWith("scrypt:")) {
             await store.setPasswordHash(user.id, await hashPassword(password));
+        }
+        if (!requireEmailVerification()) {
+            // Accounts left unverified by earlier attempts are activated on first successful sign-in.
+            if (!user.isVerified) {
+                await store.markVerified(user.id);
+                user.isVerified = true;
+            }
+            const accessToken = await issueSession(user, res, req);
+            return res.status(200).json({ message: "Signed in.", accessToken, user: getSafeUser(user) });
         }
         if (!user.isVerified) {
             await issueOtp(user.email);
@@ -308,7 +325,7 @@ router.get("/get-me", requireAccessToken, async (req, res) => {
     try {
         await ensureAuthDatabase();
         const user = await store.findUserById(req.authUser.userId);
-        if (!user || !user.isVerified) return res.status(401).json({ message: "Account is not available." });
+        if (!user || (requireEmailVerification() && !user.isVerified)) return res.status(401).json({ message: "Account is not available." });
         return res.status(200).json({ user: getSafeUser(user) });
     } catch (error) {
         return handleAuthError(res, error, "Unable to load your account.");
@@ -324,7 +341,7 @@ router.get("/refresh-token", async (req, res) => {
         const session = await store.findActiveSession(refreshToken, claims.userId);
         if (!session) return res.status(401).json({ message: "Your session has expired. Sign in again." });
         const user = await store.findUserById(claims.userId);
-        if (!user || !user.isVerified) return res.status(401).json({ message: "Account is not available." });
+        if (!user || (requireEmailVerification() && !user.isVerified)) return res.status(401).json({ message: "Account is not available." });
         const accessToken = jwt.sign(
             { userId: user.id, username: user.username, email: user.email },
             getJwtSecret(),
