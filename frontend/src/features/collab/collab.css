@@ -15,6 +15,7 @@
 .collab-link { background: transparent; border: 0; color: inherit; font: inherit; font-weight: 500; cursor: pointer; padding: 0; text-align: left; }
 .collab-row { cursor: pointer; }
 .collab-row:hover td { background: var(--org-raised); }
+.collab-row td { transition: background-color var(--dur-hover) linear; }
 .collab-grid { display: grid; grid-template-columns: 1fr 200px; gap: 12px; }
 @media (max-width: 600px) { .collab-grid { grid-template-columns: 1fr; } }
 .collab-textarea { resize: vertical; min-height: 64px; font-family: inherit; }
@@ -28,7 +29,7 @@
 .collab-activity li:first-child { border-top: 0; }
 .collab-activity time { color: var(--org-muted); font-size: 12px; white-space: nowrap; }
 
-.collab-date { flex: 0 0 160px; color-scheme: dark; }
+.collab-date { flex: 0 0 160px; }
 .collab-milestones { list-style: none; margin: 0; padding: 0; }
 .collab-milestones > li { padding: 14px 16px; border-top: 1px solid var(--org-line); }
 .collab-milestones > li:first-child { border-top: 0; }

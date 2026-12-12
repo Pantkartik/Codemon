@@ -3,9 +3,9 @@ import "../collab/collab.css";
 import { createCollabApi } from "../collab/api";
 import ProjectsPanel from "../collab/ProjectsPanel";
 import TeamsPanel from "../collab/TeamsPanel";
+import { Button, Icon, SkeletonRows, EmptyState, Banner, toast, useConfirm } from "../../ui";
 import { canActOn, canDeleteOrg, canDemote, canManage, canPromote, roleLabel } from "./permissions";
 
-const copy = (text) => navigator.clipboard?.writeText(text);
 
 const TABS = [["overview", "Overview"], ["projects", "Projects"], ["teams", "Teams"]];
 
@@ -20,6 +20,20 @@ export default function OrgDetail({ api, getToken, org, self, onChanged, onOpenW
   const [uses, setUses] = useState(1);
   const [hours, setHours] = useState(24);
   const [error, setError] = useState("");
+  const [loaded, setLoaded] = useState(false);
+  const [copied, setCopied] = useState("");
+  const { confirm, dialog } = useConfirm();
+
+  const copy = async (text, what) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(what);
+      setTimeout(() => setCopied(""), 1600);
+      toast.success(`${what === "code" ? "Organization code" : "Invite link"} copied.`);
+    } catch {
+      toast.error("Could not copy. Select the text and copy it manually.");
+    }
+  };
 
   const manage = canManage(org.role);
   const percent = Math.min(100, Math.round((detail.memberCount / detail.memberLimit) * 100));
@@ -30,36 +44,48 @@ export default function OrgDetail({ api, getToken, org, self, onChanged, onOpenW
       setDetail(d);
       setMembers(m);
       if (manage) setInvites(await api.invites(org.id));
+      setError("");
     } catch (e) {
       setError(e.message);
+    } finally {
+      setLoaded(true);
     }
   }, [api, org.id, manage]);
 
   useEffect(() => { load(); }, [load]);
 
-  const act = async (fn, { refreshOrgs = false } = {}) => {
+  // Runs an action, refreshes, and tells the user how it went. `done` is the success toast.
+  const act = async (fn, { refreshOrgs = false, done } = {}) => {
     setError("");
     try {
       await fn();
       await load();
       if (refreshOrgs) await onChanged();
+      if (done) toast.success(done);
     } catch (e) {
       setError(e.message);
+      toast.error(e.message);
     }
   };
 
-  const removeMember = (m) => {
-    if (window.confirm(`Remove ${m.username} from ${org.name}?`)) act(() => api.removeMember(org.id, m.userId), { refreshOrgs: true });
+  const removeMember = async (m) => {
+    const ok = await confirm({ title: `Remove ${m.username}?`, description: `${m.username} loses access to ${org.name}, its projects and its teams. They can rejoin with a code or invite.`, confirmLabel: "Remove member" });
+    if (ok) act(() => api.removeMember(org.id, m.userId), { refreshOrgs: true, done: `${m.username} was removed.` });
   };
 
   const deleteOrg = async () => {
-    const typed = window.prompt(`This permanently deletes ${org.name} for every member. Type its name to confirm.`);
-    if (typed !== org.name) return;
-    act(() => api.remove(org.id), { refreshOrgs: true });
+    const ok = await confirm({ title: `Delete ${org.name}?`, description: "This permanently deletes the organization, its projects and teams for every member. It cannot be undone.", confirmLabel: "Delete organization", confirmText: org.name });
+    if (ok) act(() => api.remove(org.id), { refreshOrgs: true, done: `${org.name} was deleted.` });
   };
 
-  const leave = () => {
-    if (window.confirm(`Leave ${org.name}?`)) act(() => api.leave(org.id), { refreshOrgs: true });
+  const leave = async () => {
+    const ok = await confirm({ title: `Leave ${org.name}?`, description: "You will lose access until someone invites you again.", confirmLabel: "Leave organization" });
+    if (ok) act(() => api.leave(org.id), { refreshOrgs: true, done: `You left ${org.name}.` });
+  };
+
+  const rotate = async () => {
+    const ok = await confirm({ title: "Rotate the organization code?", description: "The current code stops working immediately. Anyone you shared it with will need the new one.", confirmLabel: "Rotate code", tone: "primary" });
+    if (ok) act(() => api.rotateCode(org.id), { done: "A new code is active." });
   };
 
   return (
@@ -70,11 +96,11 @@ export default function OrgDetail({ api, getToken, org, self, onChanged, onOpenW
             <div className="org-title">{org.name}</div>
             <div className="org-sub">{roleLabel(org.role)} &middot; {detail.memberCount} of {detail.memberLimit} members</div>
           </div>
-          <button className="org-btn org-btn-primary" onClick={onOpenWorkspace}>Open workspace</button>
+          <Button variant="primary" onClick={onOpenWorkspace}>Open workspace<Icon name="chevron-right" /></Button>
         </div>
         <div className="org-panel-body">
           <div className="org-meter" aria-hidden="true"><span style={{ width: `${percent}%` }} /></div>
-          {error && <p role="alert" className="org-error" style={{ marginTop: 12 }}>{error}</p>}
+          {error && <Banner tone="danger" className="ui-enter" action={<Button size="sm" onClick={load}>Retry</Button>}>{error}</Banner>}
         </div>
       </section>
 
@@ -100,8 +126,8 @@ export default function OrgDetail({ api, getToken, org, self, onChanged, onOpenW
                 <div className="org-code">{detail.code}</div>
               </div>
               <div className="org-row">
-                <button className="org-btn" onClick={() => copy(detail.code)}>Copy</button>
-                <button className="org-btn" onClick={() => window.confirm("Rotating the code stops the old one from working. Continue?") && act(() => api.rotateCode(org.id))}>Rotate</button>
+                <Button state={copied === "code" ? "success" : undefined} icon={copied === "code" ? "check" : "copy"} onClick={() => copy(detail.code, "code")}>{copied === "code" ? "Copied" : "Copy"}</Button>
+                <Button icon="refresh" onClick={rotate}>Rotate</Button>
               </div>
             </div>
             <p className="org-note">Anyone with this code can join until the organization is full. Rotate it if it leaks. Prefer an invite link for individuals.</p>
@@ -110,7 +136,7 @@ export default function OrgDetail({ api, getToken, org, self, onChanged, onOpenW
 
             <form className="org-row" onSubmit={(e) => {
               e.preventDefault();
-              act(async () => { setNewInvite(await api.createInvite(org.id, { maxUses: Number(uses), ttlHours: Number(hours) })); });
+              act(async () => { setNewInvite(await api.createInvite(org.id, { maxUses: Number(uses), ttlHours: Number(hours) })); }, { done: "Invite link created." });
             }}>
               <label className="org-field" style={{ margin: 0 }}>
                 <span className="org-label">Uses</span>
@@ -126,7 +152,7 @@ export default function OrgDetail({ api, getToken, org, self, onChanged, onOpenW
               <div>
                 <div className="org-link">{newInvite.url}</div>
                 <div className="org-row" style={{ marginTop: 8, alignItems: "center" }}>
-                  <button className="org-btn" onClick={() => copy(newInvite.url)}>Copy link</button>
+                  <Button state={copied === "link" ? "success" : undefined} icon={copied === "link" ? "check" : "copy"} onClick={() => copy(newInvite.url, "link")}>{copied === "link" ? "Copied" : "Copy link"}</Button>
                   <span className="org-note" style={{ margin: 0 }}>Shown once. It cannot be retrieved later.</span>
                 </div>
               </div>
@@ -142,7 +168,7 @@ export default function OrgDetail({ api, getToken, org, self, onChanged, onOpenW
                       <td>{i.uses}/{i.maxUses}</td>
                       <td className="org-role">{i.status}</td>
                       <td className="actions">
-                        {i.status === "active" && <button className="org-btn org-btn-quiet" onClick={() => act(() => api.revokeInvite(org.id, i.id))}>Revoke</button>}
+                        {i.status === "active" && <button className="org-btn org-btn-quiet" onClick={() => act(() => api.revokeInvite(org.id, i.id), { done: "Invite revoked." })}>Revoke</button>}
                       </td>
                     </tr>
                   ))}
@@ -158,12 +184,13 @@ export default function OrgDetail({ api, getToken, org, self, onChanged, onOpenW
         {manage && (
           <form className="org-panel-body org-row" onSubmit={(e) => {
             e.preventDefault();
-            act(async () => { await api.addMember(org.id, username); setUsername(""); }, { refreshOrgs: true });
+            act(async () => { await api.addMember(org.id, username); setUsername(""); }, { refreshOrgs: true, done: `${username} was added.` });
           }}>
             <input className="org-input" placeholder="Add by username" aria-label="Username to add" value={username} onChange={(e) => setUsername(e.target.value)} required />
             <button className="org-btn">Add</button>
           </form>
         )}
+        {!loaded ? <SkeletonRows rows={3} label="Loading members" /> : members.length === 0 ? <EmptyState icon="users" title="No members to show">Something went wrong loading this list. Try again.</EmptyState> : (
         <table className="org-table">
           <thead><tr><th>Name</th><th>Role</th><th /></tr></thead>
           <tbody>
@@ -172,24 +199,26 @@ export default function OrgDetail({ api, getToken, org, self, onChanged, onOpenW
                 <td>{m.username}{m.username === self && <span className="org-role"> (you)</span>}</td>
                 <td className="org-role" data-role={m.role}>{roleLabel(m.role)}</td>
                 <td className="actions">
-                  {canPromote(org.role, m.role) && <button className="org-btn org-btn-quiet" onClick={() => act(() => api.setRole(org.id, m.userId, "admin"))}>Make admin</button>}
-                  {canDemote(org.role, m.role) && <button className="org-btn org-btn-quiet" onClick={() => act(() => api.setRole(org.id, m.userId, "member"))}>Make member</button>}
+                  {canPromote(org.role, m.role) && <button className="org-btn org-btn-quiet" onClick={() => act(() => api.setRole(org.id, m.userId, "admin"), { done: `${m.username} is now an admin.` })}>Make admin</button>}
+                  {canDemote(org.role, m.role) && <button className="org-btn org-btn-quiet" onClick={() => act(() => api.setRole(org.id, m.userId, "member"), { done: `${m.username} is now a member.` })}>Make member</button>}
                   {manage && m.username !== self && canActOn(org.role, m.role) && <button className="org-btn org-btn-quiet org-btn-danger" onClick={() => removeMember(m)}>Remove</button>}
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
+        )}
       </section>
 
       <section className="org-panel">
         <div className="org-panel-body org-row" style={{ justifyContent: "flex-end" }}>
-          {org.role !== "owner" && <button className="org-btn" onClick={leave}>Leave organization</button>}
-          {canDeleteOrg(org.role) && <button className="org-btn org-btn-danger" onClick={deleteOrg}>Delete organization</button>}
+          {org.role !== "owner" && <Button icon="logout" onClick={leave}>Leave organization</Button>}
+          {canDeleteOrg(org.role) && <Button variant="danger" icon="trash" onClick={deleteOrg}>Delete organization</Button>}
         </div>
       </section>
         </>
       )}
+      {dialog}
     </>
   );
 }

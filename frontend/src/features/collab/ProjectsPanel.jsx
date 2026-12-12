@@ -3,6 +3,7 @@ import "./collab.css";
 import { canCreateProject, projectRoleLabel } from "./permissions";
 import { useAction } from "./useAction";
 import ProjectDetail from "./ProjectDetail";
+import { Button, EmptyState, SkeletonRows, Banner, toast } from "../../ui";
 
 export default function ProjectsPanel({ api, org, orgMembers, focus }) {
   const [status, setStatus] = useState("active");
@@ -31,6 +32,7 @@ export default function ProjectsPanel({ api, org, orgMembers, focus }) {
     run(async () => {
       const project = await api.createProject(form);
       setForm({ name: "", key: "", description: "" });
+      toast.success(`${project.name} created. You are the project lead.`);
       setOpenId(project.id);
       await load();
     });
@@ -53,13 +55,14 @@ export default function ProjectsPanel({ api, org, orgMembers, focus }) {
             ))}
           </div>
         </div>
-        {error && <p role="alert" className="org-error collab-pad">{error}</p>}
-        {!loaded ? <p className="org-empty">Loading</p> : items.length === 0 ? (
-          <p className="org-empty">
-            {status === "archived" ? "No archived projects." : canCreateProject(org.role)
-              ? "No projects yet. Create the first one below." : "You are not on any project yet. A project lead or an admin can add you or your team."}
-          </p>
-        ) : (
+        {error && <div className="collab-pad"><Banner tone="danger" action={<Button size="sm" onClick={() => load()}>Retry</Button>}>{error}</Banner></div>}
+        {!loaded && !error ? <SkeletonRows rows={3} label="Loading projects" /> : loaded && items.length === 0 ? (
+          status === "archived"
+            ? <EmptyState icon="inbox" title="No archived projects">Projects you archive show up here and can be restored.</EmptyState>
+            : canCreateProject(org.role)
+              ? <EmptyState icon="folder" title="No projects yet">Projects hold milestones, tasks and teams. Create the first one below.</EmptyState>
+              : <EmptyState icon="folder" title="You are not on a project yet">A project lead or an admin can add you or your team.</EmptyState>
+        ) : loaded && (
           <table className="org-table">
             <thead><tr><th>Project</th><th>Your role</th><th>Created</th></tr></thead>
             <tbody>
@@ -98,7 +101,7 @@ export default function ProjectsPanel({ api, org, orgMembers, focus }) {
               <span className="org-label">Description (optional)</span>
               <textarea className="org-input collab-textarea" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} maxLength={2000} rows={3} />
             </label>
-            <button className="org-btn org-btn-primary" disabled={busy}>Create project</button>
+            <Button type="submit" variant="primary" loading={busy}>Create project</Button>
             <p className="org-note">You become the project lead. The key will prefix milestones and bug reports and cannot be changed later.</p>
           </div>
         </form>
