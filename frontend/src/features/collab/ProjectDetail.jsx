@@ -3,6 +3,7 @@ import { PROJECT_ROLES, TEAM_ASSIGNMENT_ROLES, canManageProject, projectRoleLabe
 import { describeEvent } from "./events";
 import { useAction } from "./useAction";
 import MilestonesSection from "./MilestonesSection";
+import { Button, SkeletonRows, Banner, useConfirm } from "../../ui";
 
 export default function ProjectDetail({ api, org, orgMembers, projectId, onBack }) {
   const [project, setProject] = useState(null);
@@ -14,6 +15,7 @@ export default function ProjectDetail({ api, org, orgMembers, projectId, onBack 
   const [memberPick, setMemberPick] = useState({ userId: "", role: "contributor" });
   const [teamPick, setTeamPick] = useState({ teamId: "", role: "contributor" });
   const { error, setError, run } = useAction();
+  const { confirm, dialog } = useConfirm();
 
   const load = useCallback(async () => {
     try {
@@ -41,8 +43,8 @@ export default function ProjectDetail({ api, org, orgMembers, projectId, onBack 
   if (!project) {
     return (
       <section className="org-panel">
-        <div className="org-panel-head"><button className="org-btn org-btn-quiet" onClick={onBack}>Back to projects</button></div>
-        {error ? <p role="alert" className="org-error collab-pad">{error}</p> : <p className="org-empty">Loading</p>}
+        <div className="org-panel-head"><Button variant="ghost" icon="arrow-left" onClick={onBack}>Back to projects</Button></div>
+        {error ? <div className="collab-pad"><Banner tone="danger" action={<Button size="sm" onClick={load}>Retry</Button>}>{error}</Banner></div> : <SkeletonRows rows={4} label="Loading project" />}
       </section>
     );
   }
@@ -59,13 +61,13 @@ export default function ProjectDetail({ api, org, orgMembers, projectId, onBack 
     <>
       <section className="org-panel">
         <div className="org-panel-head">
-          <button className="org-btn org-btn-quiet" onClick={onBack}>Back to projects</button>
+          <Button variant="ghost" icon="arrow-left" onClick={onBack}>Back to projects</Button>
           {lead && (
             <div className="org-row">
               {editable && !edit && <button className="org-btn" onClick={() => setEdit({ name: project.name, description: project.description })}>Edit</button>}
               {archived
                 ? <button className="org-btn" onClick={() => act(() => api.unarchiveProject(projectId))}>Restore</button>
-                : <button className="org-btn" onClick={() => window.confirm("Archive this project? It becomes read-only until restored.") && act(() => api.archiveProject(projectId))}>Archive</button>}
+                : <button className="org-btn" onClick={async () => (await confirm({ title: "Archive this project?", description: "It becomes read-only for everyone until you restore it.", confirmLabel: "Archive project", tone: "primary" })) && act(() => api.archiveProject(projectId))}>Archive</button>}
             </div>
           )}
         </div>
@@ -125,7 +127,7 @@ export default function ProjectDetail({ api, org, orgMembers, projectId, onBack 
                   ) : <span className="org-role">{projectRoleLabel(m.role)}</span>}
                 </td>
                 <td className="actions">
-                  {editable && <button className="org-btn org-btn-quiet org-btn-danger" onClick={() => window.confirm(`Remove ${m.username} from this project?`) && act(() => api.removeProjectMember(projectId, m.userId))}>Remove</button>}
+                  {editable && <button className="org-btn org-btn-quiet org-btn-danger" onClick={async () => (await confirm({ title: `Remove ${m.username}?`, description: "They lose access to this project.", confirmLabel: "Remove" })) && act(() => api.removeProjectMember(projectId, m.userId))}>Remove</button>}
                 </td>
               </tr>
             ))}
@@ -183,6 +185,7 @@ export default function ProjectDetail({ api, org, orgMembers, projectId, onBack 
         </ul>
         {events.nextCursor && <div className="org-panel-body"><button className="org-btn" onClick={olderEvents}>Older</button></div>}
       </section>
+      {dialog}
     </>
   );
 }
