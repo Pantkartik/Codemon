@@ -1,0 +1,61 @@
+import fs from "node:fs";
+import pg from "pg";
+
+let pool;
+
+function sslConfig(url) {
+    const mode = (process.env.DATABASE_SSL || "").toLowerCase();
+    const local = /@(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/.test(url) || !url.includes("@");
+    if (mode === "disable" || (!mode && local)) return false;
+    if (mode === "no-verify") return { rejectUnauthorized: false };
+    // Default: verify the server certificate. Supabase signs with its own CA;
+    // download it from the dashboard and pass it as DATABASE_SSL_CA (PEM text or a file path).
+    const ca = process.env.DATABASE_SSL_CA;
+    if (!ca) return { rejectUnauthorized: true };
+    return { rejectUnauthorized: true, ca: ca.includes("BEGIN CERTIFICATE") ? ca : fs.readFileSync(ca, "utf8") };
+}
+
+export function getPool() {
+    if (pool) return pool;
+    const url = process.env.DATABASE_URL;
+    if (!url) {
+        const error = new Error("Database is not configured: set DATABASE_URL.");
+        error.status = 503;
+        throw error;
+    }
+    pool = new pg.Pool({
+        connectionString: url,
+        ssl: sslConfig(url),
+        max: Number(process.env.DATABASE_POOL_MAX) || 10,
+        connectionTimeoutMillis: 5000,
+        idleTimeoutMillis: 30_000
+    });
+    // An idle client erroring (network blip, failover) must not crash the process.
+    pool.on("error", (error) => console.error("postgres pool error:", error.message));
+    return pool;
+}
+
+export async function closePool() {
+    if (pool) await pool.end();
+    pool = undefined;
+}
+
+const UNAVAILABLE = new Set(["ECONNREFUSED", "ENOTFOUND", "ETIMEDOUT", "ECONNRESET", "57P01", "57P03", "08006", "08001"]);
+export const isDatabaseUnavailable = (error) =>
+    error?.status === 503 || UNAVAILABLE.has(error?.code) || /timeout exceeded when trying to connect/i.test(error?.message ?? "");
+
+// Runs `fn(client)` inside a transaction. Rolls back on any error.
+export async function withTransaction(fn, db = getPool()) {
+    const client = await db.connect();
+    try {
+        await client.query("begin");
+        const result = await fn(client);
+        await client.query("commit");
+        return result;
+    } catch (error) {
+        await client.query("rollback").catch(() => {});
+        throw error;
+    } finally {
+        client.release();
+    }
+}

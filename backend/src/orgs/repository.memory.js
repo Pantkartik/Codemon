@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 // In-memory repository. Used by unit tests and as the executable specification
-// of the repository contract implemented by repository.mongo.js.
+// of the repository contract implemented by repository.pg.js.
 export function createMemoryRepository() {
     const orgs = new Map();
     const members = new Map(); // `${orgId}:${userId}` -> membership
