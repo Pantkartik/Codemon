@@ -7,6 +7,7 @@ import {
 import { decodeCursor, pageSize, paginate } from "./cursor.js";
 import { clean, cleanText } from "./text.js";
 import { createMilestoneUseCases } from "./milestones.js";
+import { createBugUseCases } from "./bugs.js";
 
 const TEAM_NAME = /^[\p{L}\p{N} ._-]{2,48}$/u;
 const PROJECT_NAME = /^[^\p{C}]{3,64}$/u;
@@ -29,13 +30,20 @@ const missingProject = () => notFound("Project not found.");
  * organizations are purged from the memory repository through it.
  */
 export function createCollabService({
-    repo, getOrgMembership, orgEvents, now = () => new Date(),
+    repo, getOrgMembership, listOrgMembers, orgEvents, now = () => new Date(),
     projectLimit = PROJECT_LIMIT_PER_ORG, teamLimit = TEAM_LIMIT_PER_ORG,
-    milestoneLimits = {}
+    milestoneLimits = {}, bugLimits = {}
 }) {
-    const guard = (label) => (payload) => repo[label](payload.orgId, payload.userId).catch((e) => console.error(`collab cleanup failed: ${e.message}`));
-    orgEvents?.on("member-removed", guard("purgeUser"));
-    orgEvents?.on("org-deleted", ({ orgId }) => repo.purgeOrg(orgId).catch((e) => console.error(`collab cleanup failed: ${e.message}`)));
+    // Cleanup after "member-removed" and "org-deleted" runs in the background (events are synchronous).
+    // Authorization never depends on it: a removed member fails the org-membership check immediately.
+    // `idle()` resolves when all cleanups so far have finished, for tests and graceful shutdown.
+    const pending = new Set();
+    const track = (promise) => {
+        const p = promise.catch((e) => console.error(`collab cleanup failed: ${e.message}`)).finally(() => pending.delete(p));
+        pending.add(p);
+    };
+    orgEvents?.on("member-removed", ({ orgId, userId }) => track(repo.purgeUser(orgId, userId)));
+    orgEvents?.on("org-deleted", ({ orgId }) => track(repo.purgeOrg(orgId)));
 
     async function requireOrgMember(user, orgId) {
         const membership = await getOrgMembership(orgId, user.userId);
@@ -99,10 +107,26 @@ export function createCollabService({
         return out;
     }
 
+    // The effective project role of any user (not only the caller), or null.
+    async function roleOf(orgId, projectId, userId) {
+        const org = await getOrgMembership(orgId, userId);
+        if (!org) return null;
+        const row = await repo.getAccess(orgId, projectId, userId);
+        return row ? effectiveProjectRole({ orgRole: org.role, directRole: row.directRole, teamRoles: row.teamRoles }) : null;
+    }
+    // Everyone who can currently open the project: org owners and admins plus anyone with a direct or team grant.
+    async function listAudience(orgId, projectId) {
+        const [members, grants] = await Promise.all([listOrgMembers(orgId), repo.listProjectGrants(orgId, projectId)]);
+        const granted = new Set(grants);
+        return members.filter((m) => isOrgAdmin(m.role) || granted.has(m.userId)).map((m) => ({ userId: m.userId, username: m.username }));
+    }
+    const bugCases = createBugUseCases({ repo, loadProject, allow, writable, actorOf, now, roleOf, listAudience, limits: bugLimits });
     const milestoneCases = createMilestoneUseCases({ repo, loadProject, allow, writable, actorOf, now, limits: milestoneLimits });
 
     return {
+        idle: () => Promise.all([...pending]).then(() => undefined),
         ...milestoneCases,
+        ...bugCases,
         // =========================== teams ===========================
         async createTeam(user, orgId, { name, description } = {}) {
             await requireOrgPermission(user, orgId, "teams:create");
@@ -267,7 +291,7 @@ export function createCollabService({
             const ctx = await loadProject(user, orgId, projectId);
             allow(ctx, "project:members");
             writable(ctx);
-            if (!isProjectRole(role)) throw badRequest("Role must be lead, contributor or viewer.");
+            if (!isProjectRole(role)) throw badRequest("Role must be lead, contributor, tester or viewer.");
             const target = await requireOrgMemberTarget(orgId, userId);
             const outcome = await repo.addProjectMember({
                 orgId, projectId, userId, username: target.username, role,
@@ -282,7 +306,7 @@ export function createCollabService({
             const ctx = await loadProject(user, orgId, projectId);
             allow(ctx, "project:members");
             writable(ctx);
-            if (!isProjectRole(role)) throw badRequest("Role must be lead, contributor or viewer.");
+            if (!isProjectRole(role)) throw badRequest("Role must be lead, contributor, tester or viewer.");
             const target = await repo.getProjectMember(orgId, projectId, userId);
             if (!target) throw notFound("Project member not found.");
             if (target.role === role) return { userId, role };
@@ -319,7 +343,7 @@ export function createCollabService({
             const ctx = await loadProject(user, orgId, projectId);
             allow(ctx, "project:teams");
             writable(ctx);
-            if (!TEAM_ASSIGNMENT_ROLES.includes(role)) throw badRequest("A team can be assigned as contributor or viewer. Leads are individual people.");
+            if (!TEAM_ASSIGNMENT_ROLES.includes(role)) throw badRequest("A team can be assigned as contributor, tester or viewer. Leads are individual people.");
             // Scoped by organization: a team id from another organization is just "not found".
             const team = typeof teamId === "string" ? await repo.getTeam(orgId, teamId) : null;
             if (!team) throw missingTeam();
@@ -336,7 +360,7 @@ export function createCollabService({
             const ctx = await loadProject(user, orgId, projectId);
             allow(ctx, "project:teams");
             writable(ctx);
-            if (!TEAM_ASSIGNMENT_ROLES.includes(role)) throw badRequest("A team can be assigned as contributor or viewer.");
+            if (!TEAM_ASSIGNMENT_ROLES.includes(role)) throw badRequest("A team can be assigned as contributor, tester or viewer.");
             const team = await repo.getTeam(orgId, teamId);
             if (!team) throw missingTeam();
             const ok = await repo.setTeamAssignmentRole({

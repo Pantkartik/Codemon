@@ -9,8 +9,8 @@ const copy = (text) => navigator.clipboard?.writeText(text);
 
 const TABS = [["overview", "Overview"], ["projects", "Projects"], ["teams", "Teams"]];
 
-export default function OrgDetail({ api, getToken, org, self, onChanged, onOpenWorkspace }) {
-  const [tab, setTab] = useState("overview");
+export default function OrgDetail({ api, getToken, org, self, onChanged, onOpenWorkspace, focus }) {
+  const [tab, setTab] = useState(focus ? "projects" : "overview");
   const collabApi = useMemo(() => createCollabApi(getToken, org.id), [getToken, org.id]);
   const [detail, setDetail] = useState(org);
   const [members, setMembers] = useState([]);
@@ -84,7 +84,7 @@ export default function OrgDetail({ api, getToken, org, self, onChanged, onOpenW
         ))}
       </nav>
 
-      {tab === "projects" && <ProjectsPanel api={collabApi} org={org} orgMembers={members} />}
+      {tab === "projects" && <ProjectsPanel api={collabApi} org={org} orgMembers={members} focus={focus} />}
       {tab === "teams" && <TeamsPanel api={collabApi} org={org} orgMembers={members} self={self} />}
 
       {tab === "overview" && (

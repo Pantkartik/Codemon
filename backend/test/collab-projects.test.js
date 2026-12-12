@@ -166,6 +166,7 @@ collabTest("removing someone from the organization revokes every project and tea
     await collab.addTeamMember(owner, org.id, team.id, { userId: ada.userId, role: "lead" });
 
     await orgs.removeMember(owner, org.id, ada.userId);
+    await collab.idle();
     await rejectsWith(collab.getProject(ada, org.id, project.id), 404);
     await rejectsWith(collab.listTeams(ada, org.id), 404);
     assert.deepEqual(await collab.listProjectMembers(owner, org.id, project.id).then((m) => m.map((x) => x.userId)), [owner.userId]);
