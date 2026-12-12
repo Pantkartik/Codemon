@@ -1,9 +1,29 @@
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import pg from "pg";
 
 let pool;
 
-function sslConfig(url) {
+const BACKEND_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "../..");
+
+function readCa(value) {
+    // PEM text; newlines may be written as literal \n so it fits on one .env line.
+    if (/-----BEGIN CERTIFICATE-----/.test(value) && /-----END CERTIFICATE-----/.test(value)) return value.replace(/\\n/g, "\n");
+    // A relative path means relative to backend/, so it works from any directory.
+    const file = path.resolve(BACKEND_DIR, value.replace(/^~(?=\/|$)/, os.homedir()));
+    try {
+        return fs.readFileSync(file, "utf8");
+    } catch (cause) {
+        const reason = cause.code === "ENOENT" ? "file not found" : `cannot read file (${cause.code ?? "error"}: ${cause.message})`;
+        const error = new Error(`DATABASE_SSL_CA ${reason}: ${file}`);
+        error.status = 503;
+        throw error;
+    }
+}
+
+export function sslConfig(url) {
     const mode = (process.env.DATABASE_SSL || "").toLowerCase();
     const local = /@(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/.test(url) || !url.includes("@");
     if (mode === "disable" || (!mode && local)) return false;
@@ -12,7 +32,7 @@ function sslConfig(url) {
     // download it from the dashboard and pass it as DATABASE_SSL_CA (PEM text or a file path).
     const ca = process.env.DATABASE_SSL_CA;
     if (!ca) return { rejectUnauthorized: true };
-    return { rejectUnauthorized: true, ca: ca.includes("BEGIN CERTIFICATE") ? ca : fs.readFileSync(ca, "utf8") };
+    return { rejectUnauthorized: true, ca: readCa(ca) };
 }
 
 export function getPool() {
