@@ -4,7 +4,7 @@ A realtime collaborative coding workspace. Several people edit the same file at 
 
 - Editor: Monaco, bound to a shared Yjs document
 - Realtime: Socket.IO transport via `y-socket.io`
-- API and auth: Express, PostgreSQL on Supabase (`pg`, plain SQL migrations), JWT access token plus httpOnly refresh cookie, email OTP
+- API and auth: Express, PostgreSQL on Supabase (`pg`, plain SQL migrations), short-lived JWT access token plus rotating httpOnly refresh cookie, Argon2id, optional email OTP
 - Frontend: React 19, Vite, Tailwind 4
 
 ## Architecture
@@ -129,7 +129,9 @@ erDiagram
           timestamptz expires_at }
 ```
 
-Also: `otps` (hashed one-time codes, 5 minute lifetime) and `yjs_documents(name, state bytea)` for collaborative document snapshots.
+`sessions` also carries `previous_token_hash`, `rotated_at`, `last_used_at`, `absolute_expires_at`, `revoked_at` and `revoked_reason` (migration `002_session_rotation.sql`).
+
+Also: `otps` (keyed-hash one-time codes, 5 minute lifetime) and `yjs_documents(name, state bytea)` for collaborative document snapshots.
 
 Integrity is enforced by the database, not only by code: foreign keys with `ON DELETE CASCADE` (deleting an org removes memberships and invites), a partial unique index allowing exactly one `owner` per org, a role `CHECK`, `uses <= max_uses`, `member_count >= 0`, and unique usernames and emails. Usernames are no longer denormalised; member lists join `users`.
 
@@ -139,7 +141,7 @@ Document persistence: `src/db/yjsPersistence.js` stores one merged Yjs snapshot 
 
 ## API
 
-All routes require `Authorization: Bearer <access token>`. Errors are `{ code, message }`.
+All routes below require `Authorization: Bearer <access token>`. Errors are `{ code, message }`. The auth endpoints (`/api/auth/*`: `register`, `login`, `verify-otp`, `send-otp`, `refresh-token` (POST), `logout`, `logout-all`, `sessions`) are described under Authentication and session security.
 
 | Method and path | Purpose | Min role |
 |---|---|---|
@@ -165,6 +167,42 @@ All routes require `Authorization: Bearer <access token>`. Errors are `{ code, m
 - Eviction: removing a member or deleting an org disconnects their live sockets immediately via service events. Tested end to end in `test/realtime.test.js`.
 - Messages: Yjs sync steps and awareness updates only. No application data travels outside the CRDT.
 
+## Authentication and session security
+
+### Threat model
+
+Who we defend against: (1) someone who steals a token (XSS, a log, a shared machine), (2) someone guessing passwords or one-time codes, (3) a malicious site making the victim's browser call our API (CSRF), (4) someone who reads a database dump, (5) a signed-out or removed user whose old token is still unexpired. Out of scope: a compromised server process, a compromised user device, and denial of service beyond per-process rate limits.
+
+### Design
+
+| Piece | Choice | Why and trade-off |
+|---|---|---|
+| Access token | JWT, HS256, 10 minutes (`ACCESS_TOKEN_TTL_SECONDS`), kept in JavaScript memory only | Short life bounds the damage of a leak. Not in `localStorage`, so an XSS cannot read it from storage (it can still use the page's own memory while it runs; see below). |
+| Verification | Algorithm pinned to HS256, `iss=codemon`, `aud=codemon-api`, header `typ=at+jwt`, `exp`, and `sid`/`sub` required | The algorithm comes from our code, never from the token header, so `alg=none` and algorithm-confusion tokens fail. `typ` and `aud` stop other JWTs being replayed here. |
+| Refresh token | 256 random bits (not a JWT), only its SHA-256 is stored, delivered as an `httpOnly`, `SameSite=Strict`, `Secure` (in production), path-scoped cookie | Nothing to decode or forge, and JavaScript cannot read it. SHA-256 is enough for a value that is already 256 bits of entropy (unlike passwords). |
+| Rotation | Every refresh replaces the token. The previous hash is kept next to the new one | Lets us tell "someone used an old token" apart from "never seen". |
+| Reuse detection | A rotated token presented after a 10 second grace window revokes the whole session | A copied token is useless to a thief after the owner's next refresh, and a thief who refreshes first gets noticed when the owner comes back. Both lose the session; the owner signs in again. The grace window exists so two browser tabs refreshing together are not mistaken for theft. |
+| Sessions | One row per device in `sessions`: list (`GET /api/auth/sessions`), revoke one (`DELETE /api/auth/sessions/:id`), sign out everywhere (`POST /api/auth/logout-all`), 7 day sliding expiry, 30 day absolute cap | Revocation is a row update. |
+| Revocation takes effect immediately | `requireActiveSession` checks the session row on each REST call, and socket connects | One indexed query per request buys "logout means logged out now" instead of "logged out in up to 10 minutes". `requireAccessToken` (stateless, no database) still exists for places that do not need it. |
+| Passwords | Argon2id (19 MiB, 2 passes, 1 lane, OWASP minimum) via `@node-rs/argon2`. Old scrypt and unsalted SHA-256 hashes still verify and are rehashed on the next login | Memory-hard, so GPUs gain little. Raise `ARGON2_OPTIONS` if your server can afford it; each hash records its own parameters. |
+| Enumeration | Unknown users cost the same hash time as wrong passwords, with an identical 401. `send-otp` answers identically for any address | Removes the two common oracles. Registration still says "already registered": the form has to tell people, so the real mitigation is turning on email verification. |
+| Throttling | Per IP request caps on login, register, OTP and refresh. Lockout after 5 failures per client and account (15 minutes) and 20 failures per account across all clients | Per client locks stop a single attacker without letting them lock the real owner out from elsewhere; the per account ceiling still stops a distributed attack. In memory and per process: use a shared store (Redis) with several instances. |
+| One-time codes | Keyed HMAC (derived from `JWT_SECRET`), 5 minute life, 5 attempts per code, plus a throttle | A plain hash of six digits can be reversed in a second from a leaked table. |
+| CSRF | Refresh is `POST`, cookie is `SameSite=Strict` and path-scoped, and every `POST` under `/api/auth` rejects a foreign `Origin` or cross-site `Sec-Fetch-Site` | Defence in depth. API calls need the bearer header, which a cross-site page cannot attach, so they are not CSRF-exposed in the first place. |
+| Headers | `helmet` (HSTS, `nosniff`, frame denial, no `X-Powered-By`), `Cache-Control: no-store` on `/api`, CSP | CSP is report-only until `CSP_ENFORCE=true`, because Monaco loads from jsDelivr and uses blob workers. Check the browser console for violations, then enforce. |
+| Sockets | Token verified at connect, session checked at connect, socket cut at the token's `exp` or the moment the session is revoked. The client sends `reauth` with each renewed token so nothing visibly reconnects | A handshake-only check leaves a socket authorized forever. The token travels in the socket `auth` payload, not a cookie, so cross-site WebSocket hijacking does not apply. |
+| Boot checks | `JWT_SECRET` must be present, 32+ characters, not a placeholder, and not low-entropy (fewer than 12 distinct characters) | Length alone is not strength. |
+
+### Why not store the access token in a cookie or localStorage?
+
+`localStorage` is readable by any script on the page, so one XSS exfiltrates a long-lived credential. A cookie is invisible to scripts but sent automatically, which creates CSRF. Splitting the roles gets most of both: the long-lived credential (refresh token) is an httpOnly SameSite=Strict cookie that scripts cannot read, and the short-lived one lives in memory. The remaining risk is an XSS acting as the user while the page is open; that is what the CSP and the short lifetime limit, and it is why input escaping in the editor still matters.
+
+### Evaluating it
+
+`backend/test/auth-security.test.js` covers each property above: alg=none, other algorithms, tampered payload and signature, expiry, wrong issuer, audience and type, rotation, reuse detection, the benign two-tab race, absolute lifetime, legacy sessions, GET refresh, CSRF origins, logout, per-device revoke, logout-all, enumeration, per IP rate limit, client and distributed lockout, input validation, legacy password upgrade, socket expiry and reauth, and that no secret reaches a response or a log. DB tests need `TEST_DATABASE_URL`.
+
+Not done, deliberately: JWT secret rotation with a previous key (needs a `kid` and a second verification path), refresh token binding to a device fingerprint (brittle), password breach checks, and TOTP. These are the next steps if this goes beyond a learning project. The rooms feature's in-memory passkeys are compared with `!==` and stored in plain text; they are short-lived room secrets rather than account credentials, but they should be hashed and compared in constant time.
+
 ## Failure modes
 
 | Failure | Behaviour |
@@ -172,7 +210,8 @@ All routes require `Authorization: Bearer <access token>`. Errors are `{ code, m
 | Two people join the last seat | One succeeds, one gets `org_full`; counter never exceeds the limit |
 | Invite consumed then member add fails | Use is refunded |
 | Member removed while editing | Socket dropped within one event loop turn; reconnect is rejected |
-| Access token expires mid-session | REST returns 401, client refreshes. Live sockets stay up until they reconnect |
+| Access token expires mid-session | Client renews at 80% of the token's life and hands the new token to live sockets (`reauth`). If it misses the window, the server drops the socket and the client refreshes and reconnects |
+| Session revoked (logout, reuse detected) | REST returns 401 at once and live sockets are disconnected; refresh fails, client returns to sign-in |
 | Server restarts | Clients reconnect and re-sync; documents reload from their last snapshot (at most two seconds of edits lost on a hard crash) |
 | Database unreachable or `DATABASE_URL` unset | Auth and org routes return 503; `/health` and static files stay up |
 | Pooled connection drops while idle | Pool error handler logs it; the next query opens a fresh connection |
@@ -225,12 +264,12 @@ Troubleshooting registration: a 503 from `/api/auth/register` has several distin
 
 Email verification is controlled by `REQUIRE_EMAIL_VERIFICATION` (default `false`). When off, registering creates an active account and signs the user in at once, sign-in is password only, and accounts left unverified by earlier attempts are activated on their first successful sign-in; no mail settings are needed. When `true`, registration and every sign-in send a one-time code by email (`EMAIL_USER` and `EMAIL_PASS` required), exactly as before. While it is off, anyone can register with any email address, so enable it before real users sign up (the server logs a warning at boot, louder when `NODE_ENV=production`).
 
-Required environment variables: `DATABASE_URL`, `JWT_SECRET` (32+ characters). Required only with `REQUIRE_EMAIL_VERIFICATION=true`: `EMAIL_USER`, `EMAIL_PASS`. Optional: `REQUIRE_EMAIL_VERIFICATION`, `DATABASE_SSL_CA`, `DATABASE_SSL`, `DATABASE_POOL_MAX`, `AUTO_MIGRATE`, `APP_URL`, `CLIENT_ORIGIN`, `ORG_MEMBER_LIMIT`.
+Required environment variables: `DATABASE_URL`, `JWT_SECRET` (32+ characters). Required only with `REQUIRE_EMAIL_VERIFICATION=true`: `EMAIL_USER`, `EMAIL_PASS`. Optional: `ACCESS_TOKEN_TTL_SECONDS` (default 600), `REFRESH_TOKEN_TTL_DAYS` (7), `SESSION_MAX_AGE_DAYS` (30), `REFRESH_REUSE_GRACE_SECONDS` (10), `TRUST_PROXY` (set to `1` behind one proxy, otherwise login limits see only the proxy's IP), `COOKIE_SECURE`, `CSP_ENFORCE`, `REQUIRE_EMAIL_VERIFICATION`, `DATABASE_SSL_CA`, `DATABASE_SSL`, `DATABASE_POOL_MAX`, `AUTO_MIGRATE`, `APP_URL`, `CLIENT_ORIGIN`, `ORG_MEMBER_LIMIT`.
 
 ## Security notes
 
 - No secrets in the repository; configuration is read from the environment.
 - Socket.IO CORS was `*`; it is now same-origin unless `CLIENT_ORIGIN` is set.
-- The JSON body limit is 100 KB everywhere except `/api/github` (50 MB).
+- The JSON body limit is 100 KB everywhere except `/api/github` (50 MB), which now requires a signed-in session before the body is read (previously an anonymous caller could make the server buffer 50 MB).
 - Document authorization previously trusted a client-supplied room id; it now checks the namespace being joined.
 - The GitHub push endpoint takes a personal access token in the request body. Treat it as sensitive and do not log it.

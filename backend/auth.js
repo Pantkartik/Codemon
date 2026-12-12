@@ -1,33 +1,25 @@
-import { randomUUID, randomBytes, randomInt, createHash, timingSafeEqual, scrypt as scryptCallback } from "crypto";
-import { promisify } from "util";
+import { randomInt, timingSafeEqual } from "node:crypto";
 import express from "express";
-import jwt from "jsonwebtoken";
 import nodemailer from "nodemailer";
 import { getPool, isDatabaseUnavailable, isDatabaseMisconfigured, describeError } from "./src/db/pool.js";
 import * as store from "./src/auth/store.js";
 import { requireEmailVerification } from "./src/config.js";
+import { hashPassword, verifyPassword, verifyAgainstDummy, needsRehash } from "./src/auth/passwords.js";
+import {
+    getJwtSecret, signAccessToken, verifyAccessToken as verifyToken, newRefreshToken, hashOtp,
+    accessTokenTtlSeconds, refreshTokenTtlMs, sessionMaxAgeMs, refreshGraceMs
+} from "./src/auth/tokens.js";
+import { authEvents } from "./src/auth/events.js";
+import { createRateLimiter, createFailureTracker } from "./src/rateLimit.js";
 
-const router = express.Router();
-const scrypt = promisify(scryptCallback);
-const ACCESS_TOKEN_TTL = "15m";
-const REFRESH_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export { authEvents };
+export const verifyAccessToken = verifyToken;
+
+const MINUTE = 60_000;
+const REFRESH_COOKIE = "refreshToken";
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 let mailTransport;
-
-function getJwtSecret() {
-    const secret = process.env.JWT_SECRET || process.env.JWT_SECRETS;
-    if (!secret) {
-        const error = new Error("Authentication is not configured: set JWT_SECRET.");
-        error.status = 503;
-        throw error;
-    }
-    if (secret.length < 32) {
-        const error = new Error("JWT_SECRET must be at least 32 characters long.");
-        error.status = 503;
-        throw error;
-    }
-    return secret;
-}
 
 // Fails fast with 503 when DATABASE_URL is missing; connectivity errors are mapped
 // to 503 where queries run (see handleAuthError).
@@ -40,25 +32,36 @@ export async function findUserByUsername(username) {
     return user ? { userId: user.id, username: user.username } : null;
 }
 
-export function verifyAccessToken(token) {
-    const claims = jwt.verify(token, getJwtSecret());
-    if (!claims.userId || !claims.username || !claims.email) {
-        throw new Error("Invalid access token");
-    }
-    return claims;
-}
+const unauthorized = (res, message = "Your session has expired. Sign in again.") => res.status(401).json({ message });
 
+/** Stateless check: signature, algorithm, issuer, audience, type and expiry. No database. */
 export function requireAccessToken(req, res, next) {
     const authorization = req.get("authorization") || "";
     const token = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
     if (!token) return res.status(401).json({ message: "Sign in to continue." });
-
     try {
-        req.authUser = verifyAccessToken(token);
+        req.authUser = verifyToken(token);
         return next();
     } catch {
-        return res.status(401).json({ message: "Your session has expired. Sign in again." });
+        return unauthorized(res);
     }
+}
+
+/**
+ * requireAccessToken plus a lookup that the session behind the token has not been
+ * revoked (logout, logout-all, reuse detection). Costs one indexed query, and means
+ * signing out takes effect on the very next request instead of at token expiry.
+ */
+export function requireActiveSession(req, res, next) {
+    requireAccessToken(req, res, async (error) => {
+        if (error) return next(error);
+        try {
+            if (!(await store.isSessionActive(req.authUser.sid))) return unauthorized(res);
+            return next();
+        } catch (dbError) {
+            return handleAuthError(res, dbError, "Unable to verify your session.");
+        }
+    });
 }
 
 function getSafeUser(user) {
@@ -70,37 +73,10 @@ function getSafeUser(user) {
     };
 }
 
-function hashOtp(otp) {
-    return createHash("sha256").update(otp).digest("hex");
-}
-
-function isOtpMatch(savedHash, submittedOtp) {
+function isOtpMatch(savedHash, email, submittedOtp) {
     const expected = Buffer.from(savedHash);
-    const actual = Buffer.from(hashOtp(submittedOtp));
+    const actual = Buffer.from(hashOtp(email, submittedOtp));
     return expected.length === actual.length && timingSafeEqual(expected, actual);
-}
-
-async function hashPassword(password) {
-    const salt = randomBytes(16);
-    const hash = await scrypt(password, salt, 64);
-    return `scrypt:${salt.toString("hex")}:${hash.toString("hex")}`;
-}
-
-async function verifyPassword(password, storedHash) {
-    const [scheme, saltHex, hashHex] = storedHash.split(":");
-    if (scheme === "scrypt" && saltHex && hashHex) {
-        const expected = Buffer.from(hashHex, "hex");
-        const actual = await scrypt(password, Buffer.from(saltHex, "hex"), expected.length);
-        return expected.length === actual.length && timingSafeEqual(expected, actual);
-    }
-
-    // Upgrade password hashes produced by the supplied Auth service after successful login.
-    if (/^[a-f\d]{64}$/i.test(storedHash)) {
-        const legacyHash = createHash("sha256").update(password).digest();
-        const expected = Buffer.from(storedHash, "hex");
-        return expected.length === legacyHash.length && timingSafeEqual(expected, legacyHash);
-    }
-    return false;
 }
 
 function createMailTransport() {
@@ -136,7 +112,7 @@ async function issueOtp(email) {
         throw error;
     }
     const otp = randomInt(0, 1_000_000).toString().padStart(6, "0");
-    await store.replaceOtp(email, hashOtp(otp));
+    await store.replaceOtp(email, hashOtp(email, otp));
     try {
         await sendOtp(email, otp);
     } catch (error) {
@@ -148,31 +124,35 @@ async function issueOtp(email) {
     }
 }
 
-function setRefreshCookie(res, refreshToken) {
-    res.cookie("refreshToken", refreshToken, {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === "production",
-        sameSite: "lax",
-        path: "/api/auth",
-        maxAge: REFRESH_TOKEN_TTL_MS
-    });
-}
+// SameSite=Strict: the refresh cookie is never sent on cross-site requests, which
+// is the main CSRF defence for the one endpoint that trusts a cookie. The app is
+// served same-origin (Vercel rewrites, Vite proxy), so Strict costs nothing here.
+// Path-scoped so the cookie is not attached to /api/orgs and friends.
+const cookieOptions = () => ({
+    httpOnly: true,
+    secure: process.env.COOKIE_SECURE ? /^(1|true|yes|on)$/i.test(process.env.COOKIE_SECURE) : process.env.NODE_ENV === "production",
+    sameSite: "strict",
+    path: "/api/auth"
+});
+const setRefreshCookie = (res, refreshToken, expiresAt) =>
+    res.cookie(REFRESH_COOKIE, refreshToken, { ...cookieOptions(), maxAge: Math.max(0, expiresAt.getTime() - Date.now()) });
+const clearRefreshCookie = (res) => res.clearCookie(REFRESH_COOKIE, cookieOptions());
+
+const accessResponse = (user, sessionId) => ({ accessToken: signAccessToken(user, sessionId), expiresIn: accessTokenTtlSeconds(), user: getSafeUser(user) });
 
 async function issueSession(user, res, req) {
-    const secret = getJwtSecret();
-    const claims = { userId: user.id, username: user.username, email: user.email };
-    const accessToken = jwt.sign(claims, secret, { expiresIn: ACCESS_TOKEN_TTL });
-    const refreshToken = jwt.sign({ userId: claims.userId, email: user.email }, secret, { expiresIn: "7d", jwtid: randomUUID() });
-
-    await store.createSession({
-        userId: user.id,
-        refreshToken,
-        expiresAt: new Date(Date.now() + REFRESH_TOKEN_TTL_MS),
-        userAgent: req.get("user-agent") || null,
-        ipAddress: req.ip || null
+    getJwtSecret();
+    const refreshToken = newRefreshToken();
+    const now = Date.now();
+    const absoluteExpiresAt = new Date(now + sessionMaxAgeMs());
+    const expiresAt = new Date(Math.min(now + refreshTokenTtlMs(), absoluteExpiresAt.getTime()));
+    const sessionId = await store.createSession({
+        userId: user.id, refreshToken, expiresAt, absoluteExpiresAt,
+        userAgent: req.get("user-agent") || null, ipAddress: req.ip || null
     });
-    setRefreshCookie(res, refreshToken);
-    return accessToken;
+    setRefreshCookie(res, refreshToken, expiresAt);
+    store.deleteStaleSessions().catch(() => {});
+    return accessResponse(user, sessionId);
 }
 
 function handleAuthError(res, error, message) {
@@ -197,178 +177,307 @@ function handleAuthError(res, error, message) {
     return res.status(500).json({ message });
 }
 
-router.post("/register", async (req, res) => {
-    let createdUser;
-    try {
-        await ensureAuthDatabase();
-        getJwtSecret();
-        const username = typeof req.body?.username === "string" ? req.body.username.trim() : "";
-        const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
-        const password = typeof req.body?.password === "string" ? req.body.password : "";
-        if (!/^[a-zA-Z0-9_-]{3,24}$/.test(username)) {
-            return res.status(400).json({ message: "Username must be 3-24 characters using letters, numbers, _ or -." });
-        }
-        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-            return res.status(400).json({ message: "Enter a valid email address." });
-        }
-        if (password.length < 8 || password.length > 128) {
-            return res.status(400).json({ message: "Password must be between 8 and 128 characters." });
-        }
+const str = (value, max) => (typeof value === "string" && value.length <= max ? value : "");
 
-        if (!requireEmailVerification()) {
-            // No email step: the account is active and the caller is signed in at once.
-            const user = await store.createUser({ username, email, passwordHash: await hashPassword(password), isVerified: true });
-            const accessToken = await issueSession(user, res, req);
-            return res.status(201).json({ message: "Account created.", accessToken, user: getSafeUser(user) });
+/**
+ * Builds the auth router. A factory so tests can inject tiny limits and a clock;
+ * the default export below uses production limits.
+ */
+export function createAuthRouter({ limits = {}, now = () => Date.now() } = {}) {
+    const router = express.Router();
+
+    // Request-rate caps per client IP (every request counts) ...
+    const ipLimit = (windowMs, max) => createRateLimiter({ windowMs, max, now });
+    const loginIp = ipLimit(15 * MINUTE, limits.login ?? 30);
+    const registerIp = ipLimit(60 * MINUTE, limits.register ?? 10);
+    const otpIp = ipLimit(15 * MINUTE, limits.otp ?? 20);
+    const refreshIp = ipLimit(15 * MINUTE, limits.refresh ?? 120);
+    // ... and lockouts on repeated failures. Keyed on what the caller typed, not on
+    // whether the account exists, so the lockout itself reveals nothing.
+    const failuresPerClient = createFailureTracker({ windowMs: 15 * MINUTE, max: limits.clientFailures ?? 5, now });
+    const failuresPerAccount = createFailureTracker({ windowMs: 15 * MINUTE, max: limits.accountFailures ?? 20, now });
+    const otpFailures = createFailureTracker({ windowMs: 15 * MINUTE, max: limits.otpFailures ?? 10, now });
+
+    const tooMany = (res, retryAfterMs) => {
+        res.set("Retry-After", String(Math.max(1, Math.ceil(retryAfterMs / 1000))));
+        return res.status(429).json({ message: "Too many attempts. Try again later." });
+    };
+    const byIp = (limiter) => limiter.middleware((req) => req.ip ?? "unknown");
+
+    // CSRF for the endpoints that rely on a cookie (and for every POST, to stop login CSRF).
+    // Browsers always send Origin on cross-origin POSTs and Sec-Fetch-Site on modern ones.
+    // Requests with neither (curl, server to server) carry no ambient browser cookies to abuse.
+    router.use((req, res, next) => {
+        if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return next();
+        const origin = req.get("origin");
+        if (origin) {
+            if (!allowedOrigins(req).has(origin)) return res.status(403).json({ message: "Request origin not allowed." });
+        } else if (!["same-origin", "none", undefined].includes(req.get("sec-fetch-site"))) {
+            return res.status(403).json({ message: "Request origin not allowed." });
         }
-
-        createdUser = await store.createUser({ username, email, passwordHash: await hashPassword(password) });
-        try {
-            await issueOtp(email);
-        } catch (error) {
-            await store.deleteOtpsFor(email);
-            await store.deleteUser(createdUser.id);
-            throw error;
-        }
-        return res.status(201).json({ message: "Verification code sent to your email.", requiresOtp: true, email });
-    } catch (error) {
-        return handleAuthError(res, error, "Unable to create your account.");
-    }
-});
-
-router.post("/login", async (req, res) => {
-    try {
-        await ensureAuthDatabase();
-        const identifier = typeof req.body?.identifier === "string" ? req.body.identifier.trim() : "";
-        const password = typeof req.body?.password === "string" ? req.body.password : "";
-        if (!identifier || !password) {
-            return res.status(400).json({ message: "Email/username and password are required." });
-        }
-
-        const user = await store.findUserByIdentifier(identifier);
-        if (!user || !(await verifyPassword(password, user.passwordHash))) {
-            return res.status(401).json({ message: "Invalid email/username or password." });
-        }
-        getJwtSecret();
-        if (!user.passwordHash.startsWith("scrypt:")) {
-            await store.setPasswordHash(user.id, await hashPassword(password));
-        }
-        if (!requireEmailVerification()) {
-            // Accounts left unverified by earlier attempts are activated on first successful sign-in.
-            if (!user.isVerified) {
-                await store.markVerified(user.id);
-                user.isVerified = true;
-            }
-            const accessToken = await issueSession(user, res, req);
-            return res.status(200).json({ message: "Signed in.", accessToken, user: getSafeUser(user) });
-        }
-        if (!user.isVerified) {
-            await issueOtp(user.email);
-            return res.status(200).json({ message: "Verify your email to continue. A code was sent.", requiresOtp: true, email: user.email });
-        }
-
-        await issueOtp(user.email);
-        return res.status(200).json({ message: "A verification code was sent to your email.", requiresOtp: true, email: user.email });
-    } catch (error) {
-        return handleAuthError(res, error, "Unable to sign in.");
-    }
-});
-
-router.post("/send-otp", async (req, res) => {
-    try {
-        await ensureAuthDatabase();
-        getJwtSecret();
-        const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
-        if (!email) return res.status(400).json({ message: "Email is required." });
-        const user = await store.findUserByEmail(email);
-        if (!user) return res.status(404).json({ message: "No account was found for this email." });
-        await issueOtp(email);
-        return res.status(200).json({ message: "A new verification code was sent." });
-    } catch (error) {
-        return handleAuthError(res, error, "Unable to send a verification code.");
-    }
-});
-
-router.post("/verify-otp", async (req, res) => {
-    try {
-        await ensureAuthDatabase();
-        getJwtSecret();
-        const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
-        const submittedOtp = typeof req.body?.otp === "string" ? req.body.otp.trim() : "";
-        if (!email || !/^\d{6}$/.test(submittedOtp)) {
-            return res.status(400).json({ message: "Enter the 6-digit code sent to your email." });
-        }
-
-        const otpRecord = await store.latestOtp(email);
-        if (!otpRecord || otpRecord.attempts >= 5 || Date.now() - otpRecord.createdAt.getTime() > store.OTP_TTL_MS) {
-            if (otpRecord) await store.deleteOtp(otpRecord.id);
-            return res.status(400).json({ message: "The code is invalid or expired. Request a new one." });
-        }
-        if (!isOtpMatch(otpRecord.otpHash, submittedOtp)) {
-            await store.bumpOtpAttempts(otpRecord.id);
-            return res.status(400).json({ message: "The code is incorrect. Check it and try again." });
-        }
-
-        const user = await store.findUserByEmail(email);
-        if (!user) return res.status(404).json({ message: "Account not found." });
-        await store.markVerified(user.id);
-        user.isVerified = true;
-        await store.deleteOtpsFor(email);
-        const accessToken = await issueSession(user, res, req);
-        return res.status(200).json({ message: "Email verified.", accessToken, user: getSafeUser(user) });
-    } catch (error) {
-        return handleAuthError(res, error, "Unable to verify your email.");
-    }
-});
-
-router.get("/get-me", requireAccessToken, async (req, res) => {
-    try {
-        await ensureAuthDatabase();
-        const user = await store.findUserById(req.authUser.userId);
-        if (!user || (requireEmailVerification() && !user.isVerified)) return res.status(401).json({ message: "Account is not available." });
-        return res.status(200).json({ user: getSafeUser(user) });
-    } catch (error) {
-        return handleAuthError(res, error, "Unable to load your account.");
-    }
-});
-
-router.get("/refresh-token", async (req, res) => {
-    try {
-        await ensureAuthDatabase();
-        const refreshToken = req.cookies?.refreshToken;
-        if (!refreshToken) return res.status(401).json({ message: "Sign in to continue." });
-        const claims = jwt.verify(refreshToken, getJwtSecret());
-        const session = await store.findActiveSession(refreshToken, claims.userId);
-        if (!session) return res.status(401).json({ message: "Your session has expired. Sign in again." });
-        const user = await store.findUserById(claims.userId);
-        if (!user || (requireEmailVerification() && !user.isVerified)) return res.status(401).json({ message: "Account is not available." });
-        const accessToken = jwt.sign(
-            { userId: user.id, username: user.username, email: user.email },
-            getJwtSecret(),
-            { expiresIn: ACCESS_TOKEN_TTL }
-        );
-        return res.status(200).json({ accessToken, user: getSafeUser(user) });
-    } catch (error) {
-        if (error.status === 503 || isDatabaseUnavailable(error) || isDatabaseMisconfigured(error)) return handleAuthError(res, error, "Unable to refresh your session.");
-        return res.status(401).json({ message: "Your session has expired. Sign in again." });
-    }
-});
-
-router.post("/logout", async (req, res) => {
-    const refreshToken = req.cookies?.refreshToken;
-    res.clearCookie("refreshToken", {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === "production",
-        sameSite: "lax",
-        path: "/api/auth"
+        return next();
     });
-    try {
-        await ensureAuthDatabase();
-        if (refreshToken) await store.deleteSession(refreshToken);
-        return res.status(200).json({ message: "Signed out." });
-    } catch (error) {
-        return handleAuthError(res, error, "Unable to sign out.");
-    }
-});
 
-export default router;
+    router.post("/register", byIp(registerIp), async (req, res) => {
+        let createdUser;
+        try {
+            await ensureAuthDatabase();
+            getJwtSecret();
+            const username = str(req.body?.username, 64).trim();
+            const email = str(req.body?.email, 254).trim().toLowerCase();
+            const password = typeof req.body?.password === "string" ? req.body.password : "";
+            if (!/^[a-zA-Z0-9_-]{3,24}$/.test(username)) {
+                return res.status(400).json({ message: "Username must be 3-24 characters using letters, numbers, _ or -." });
+            }
+            if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+                return res.status(400).json({ message: "Enter a valid email address." });
+            }
+            if (password.length < 8 || password.length > 128) {
+                return res.status(400).json({ message: "Password must be between 8 and 128 characters." });
+            }
+
+            if (!requireEmailVerification()) {
+                // No email step: the account is active and the caller is signed in at once.
+                const user = await store.createUser({ username, email, passwordHash: await hashPassword(password), isVerified: true });
+                return res.status(201).json({ message: "Account created.", ...(await issueSession(user, res, req)) });
+            }
+
+            createdUser = await store.createUser({ username, email, passwordHash: await hashPassword(password) });
+            try {
+                await issueOtp(email);
+            } catch (error) {
+                await store.deleteOtpsFor(email);
+                await store.deleteUser(createdUser.id);
+                throw error;
+            }
+            return res.status(201).json({ message: "Verification code sent to your email.", requiresOtp: true, email });
+        } catch (error) {
+            return handleAuthError(res, error, "Unable to create your account.");
+        }
+    });
+
+    router.post("/login", byIp(loginIp), async (req, res) => {
+        try {
+            await ensureAuthDatabase();
+            const identifier = str(req.body?.identifier, 254).trim();
+            const password = str(req.body?.password, 128);
+            if (!identifier || !password) {
+                return res.status(400).json({ message: "Email/username and password are required." });
+            }
+
+            const accountKey = identifier.toLowerCase();
+            const clientKey = `${req.ip}|${accountKey}`;
+            for (const tracker of [failuresPerClient, failuresPerAccount]) {
+                const state = tracker.blocked(tracker === failuresPerClient ? clientKey : accountKey);
+                if (state.blocked) return tooMany(res, state.retryAfterMs);
+            }
+
+            const user = await store.findUserByIdentifier(identifier);
+            // Same work whether or not the account exists: no timing oracle for usernames.
+            const passwordOk = user ? await verifyPassword(password, user.passwordHash) : await verifyAgainstDummy(password);
+            if (!user || !passwordOk) {
+                failuresPerClient.fail(clientKey);
+                failuresPerAccount.fail(accountKey);
+                return res.status(401).json({ message: "Invalid email/username or password." });
+            }
+            failuresPerClient.reset(clientKey);
+            getJwtSecret();
+            if (needsRehash(user.passwordHash)) {
+                await store.setPasswordHash(user.id, await hashPassword(password));
+            }
+            if (!requireEmailVerification()) {
+                // Accounts left unverified by earlier attempts are activated on first successful sign-in.
+                if (!user.isVerified) {
+                    await store.markVerified(user.id);
+                    user.isVerified = true;
+                }
+                return res.status(200).json({ message: "Signed in.", ...(await issueSession(user, res, req)) });
+            }
+            if (!user.isVerified) {
+                await issueOtp(user.email);
+                return res.status(200).json({ message: "Verify your email to continue. A code was sent.", requiresOtp: true, email: user.email });
+            }
+
+            await issueOtp(user.email);
+            return res.status(200).json({ message: "A verification code was sent to your email.", requiresOtp: true, email: user.email });
+        } catch (error) {
+            return handleAuthError(res, error, "Unable to sign in.");
+        }
+    });
+
+    router.post("/send-otp", byIp(otpIp), async (req, res) => {
+        try {
+            await ensureAuthDatabase();
+            getJwtSecret();
+            const email = str(req.body?.email, 254).trim().toLowerCase();
+            if (!email) return res.status(400).json({ message: "Email is required." });
+            // Identical answer for known and unknown addresses, sent before any mail work,
+            // so neither the status code nor the latency says whether an account exists.
+            res.status(200).json({ message: "If an account exists for that email, a new verification code was sent." });
+            const user = await store.findUserByEmail(email);
+            if (user) await issueOtp(email).catch((error) => console.error(`[auth] Unable to send a verification code: ${describeError(error)}`));
+            return undefined;
+        } catch (error) {
+            return res.headersSent ? undefined : handleAuthError(res, error, "Unable to send a verification code.");
+        }
+    });
+
+    router.post("/verify-otp", byIp(otpIp), async (req, res) => {
+        try {
+            await ensureAuthDatabase();
+            getJwtSecret();
+            const email = str(req.body?.email, 254).trim().toLowerCase();
+            const submittedOtp = str(req.body?.otp, 16).trim();
+            if (!email || !/^\d{6}$/.test(submittedOtp)) {
+                return res.status(400).json({ message: "Enter the 6-digit code sent to your email." });
+            }
+            const blocked = otpFailures.blocked(email);
+            if (blocked.blocked) return tooMany(res, blocked.retryAfterMs);
+
+            const otpRecord = await store.latestOtp(email);
+            if (!otpRecord || otpRecord.attempts >= 5 || Date.now() - otpRecord.createdAt.getTime() > store.OTP_TTL_MS) {
+                if (otpRecord) await store.deleteOtp(otpRecord.id);
+                otpFailures.fail(email);
+                return res.status(400).json({ message: "The code is invalid or expired. Request a new one." });
+            }
+            if (!isOtpMatch(otpRecord.otpHash, email, submittedOtp)) {
+                await store.bumpOtpAttempts(otpRecord.id);
+                otpFailures.fail(email);
+                return res.status(400).json({ message: "The code is incorrect. Check it and try again." });
+            }
+
+            const user = await store.findUserByEmail(email);
+            if (!user) return res.status(400).json({ message: "The code is invalid or expired. Request a new one." });
+            await store.markVerified(user.id);
+            user.isVerified = true;
+            await store.deleteOtpsFor(email);
+            otpFailures.reset(email);
+            return res.status(200).json({ message: "Email verified.", ...(await issueSession(user, res, req)) });
+        } catch (error) {
+            return handleAuthError(res, error, "Unable to verify your email.");
+        }
+    });
+
+    router.get("/get-me", requireActiveSession, async (req, res) => {
+        try {
+            const user = await store.findUserById(req.authUser.userId);
+            if (!user || (requireEmailVerification() && !user.isVerified)) return res.status(401).json({ message: "Account is not available." });
+            return res.status(200).json({ user: getSafeUser(user) });
+        } catch (error) {
+            return handleAuthError(res, error, "Unable to load your account.");
+        }
+    });
+
+    // POST, not GET: it changes state (rotates the token), and GET endpoints that act on
+    // cookies are what cross-site navigations and <img> tags can trigger.
+    router.post("/refresh-token", byIp(refreshIp), async (req, res) => {
+        const reject = (message) => { clearRefreshCookie(res); return unauthorized(res, message); };
+        try {
+            await ensureAuthDatabase();
+            const presented = str(req.cookies?.[REFRESH_COOKIE], 1024);
+            if (!presented) return unauthorized(res, "Sign in to continue.");
+
+            // One retry covers losing a rotation race to a concurrent request with the same token.
+            for (let attempt = 0; attempt < 2; attempt += 1) {
+                const session = await store.findSessionByRefreshToken(presented);
+                if (!session) return reject();
+                const t = now();
+                if (!session.isValid || session.expiresAt.getTime() <= t || session.absoluteExpiresAt.getTime() <= t) return reject();
+
+                if (session.matched === "previous") {
+                    const withinGrace = session.rotatedAt && t - session.rotatedAt.getTime() <= refreshGraceMs();
+                    if (!withinGrace) {
+                        // A token that was already exchanged came back: it was copied. Kill the whole session
+                        // (the thief and the owner both lose it; the owner signs in again, the thief cannot).
+                        await store.revokeSession(session.id, "refresh-token-reuse");
+                        authEvents.emit("session-revoked", { userId: session.userId, sessionId: session.id });
+                        console.warn(`[auth] refresh token reuse detected; revoked session ${session.id} of user ${session.userId}`);
+                        return reject();
+                    }
+                    // Benign race (two tabs). The winner already set the new cookie; just mint an access token.
+                    const user = await store.findUserById(session.userId);
+                    if (!user || (requireEmailVerification() && !user.isVerified)) return reject("Account is not available.");
+                    return res.status(200).json(accessResponse(user, session.id));
+                }
+
+                const user = await store.findUserById(session.userId);
+                if (!user || (requireEmailVerification() && !user.isVerified)) {
+                    await store.revokeSession(session.id, "account-unavailable");
+                    return reject("Account is not available.");
+                }
+                const newToken = newRefreshToken();
+                const expiresAt = new Date(Math.min(t + refreshTokenTtlMs(), session.absoluteExpiresAt.getTime()));
+                if (await store.rotateSession({ id: session.id, oldToken: presented, newToken, expiresAt })) {
+                    setRefreshCookie(res, newToken, expiresAt);
+                    return res.status(200).json(accessResponse(user, session.id));
+                }
+            }
+            return reject();
+        } catch (error) {
+            if (error.status === 503 || isDatabaseUnavailable(error) || isDatabaseMisconfigured(error)) return handleAuthError(res, error, "Unable to refresh your session.");
+            console.error("[auth] refresh failed:", describeError(error));
+            return reject();
+        }
+    });
+
+    router.post("/logout", async (req, res) => {
+        const refreshToken = str(req.cookies?.[REFRESH_COOKIE], 1024);
+        clearRefreshCookie(res);
+        try {
+            await ensureAuthDatabase();
+            const revoked = refreshToken ? await store.revokeSessionByRefreshToken(refreshToken, "logout") : null;
+            if (revoked) authEvents.emit("session-revoked", { userId: revoked.userId, sessionId: revoked.id });
+            return res.status(200).json({ message: "Signed out." });
+        } catch (error) {
+            return handleAuthError(res, error, "Unable to sign out.");
+        }
+    });
+
+    // Sign out everywhere: revokes every device's refresh token and, because the API checks
+    // the session on each request, the access tokens stop working immediately too.
+    router.post("/logout-all", requireActiveSession, async (req, res) => {
+        try {
+            await store.revokeAllSessions(req.authUser.userId, "logout-all");
+            authEvents.emit("sessions-revoked", { userId: req.authUser.userId });
+            clearRefreshCookie(res);
+            return res.status(200).json({ message: "Signed out on all devices." });
+        } catch (error) {
+            return handleAuthError(res, error, "Unable to sign out everywhere.");
+        }
+    });
+
+    router.get("/sessions", requireActiveSession, async (req, res) => {
+        try {
+            const sessions = await store.listSessions(req.authUser.userId);
+            return res.status(200).json({ sessions: sessions.map((s) => ({ ...s, current: s.id === req.authUser.sid })) });
+        } catch (error) {
+            return handleAuthError(res, error, "Unable to list your sessions.");
+        }
+    });
+
+    router.delete("/sessions/:id", requireActiveSession, async (req, res) => {
+        try {
+            if (!UUID.test(req.params.id)) return res.status(404).json({ message: "Session not found." });
+            if (!(await store.revokeUserSession(req.authUser.userId, req.params.id, "revoked-by-user"))) return res.status(404).json({ message: "Session not found." });
+            authEvents.emit("session-revoked", { userId: req.authUser.userId, sessionId: req.params.id });
+            if (req.params.id === req.authUser.sid) clearRefreshCookie(res);
+            return res.status(200).json({ message: "Session revoked." });
+        } catch (error) {
+            return handleAuthError(res, error, "Unable to revoke the session.");
+        }
+    });
+
+    return router;
+}
+
+/** Origins allowed to make state-changing calls: the app's own, plus the configured client origins. */
+function allowedOrigins(req) {
+    const set = new Set([`${req.protocol}://${req.get("host")}`]);
+    for (const value of [process.env.APP_URL, ...(process.env.CLIENT_ORIGIN ?? "").split(",")]) {
+        try { if (value?.trim()) set.add(new URL(value.trim()).origin); } catch { /* ignore malformed entries */ }
+    }
+    if (!process.env.APP_URL) set.add("http://localhost:5173");
+    return set;
+}
+
+export default createAuthRouter();

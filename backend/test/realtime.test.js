@@ -15,7 +15,7 @@ async function boot() {
     ySocketIO.initialize();
     attachDocumentAuthorization({
         ySocketIO,
-        verifyAccessToken: (t) => { if (!t) throw new Error("no token"); return { userId: `u-${t}`, username: t }; },
+        verifyAccessToken: (t) => { if (!t) throw new Error("no token"); return { userId: `u-${t}`, username: t, exp: Math.floor(Date.now() / 1000) + 600 }; },
         orgService: ctx.service,
         legacyRoomAccess: () => false
     });
