@@ -135,6 +135,7 @@ export default function OrgsView({ getToken, username, inviteToken, onInviteCons
               <OrgDetail
                 key={selected.id}
                 api={api}
+                getToken={getToken}
                 org={selected}
                 self={username}
                 onChanged={refresh}
