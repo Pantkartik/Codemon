@@ -7,8 +7,8 @@ import { SocketIOProvider } from "y-socket.io";
 import { io } from "socket.io-client";
 import OrgsView from "../features/orgs/OrgsView";
 import PresenceBar from "../features/presence/PresenceBar";
-import { colorFor } from "../features/presence/colors";
 import { useRemoteCursorStyles } from "../features/presence/useRemoteCursorStyles";
+import { createActivityTracker } from "../features/presence/activity";
 
 const INVITE_PATH = /^\/join\/([\w-]{20,128})$/;
 
@@ -178,7 +178,8 @@ function App() {
   const yFiles = useMemo(() => ydoc.getMap("files"), [ydoc]);
   const yBlame = useMemo(() => ydoc.getMap("blame"), [ydoc]);
   const yHistory = useMemo(() => ydoc.getMap("history"), [ydoc]);
-  useRemoteCursorStyles(awarenessState);
+  const [editorInstance, setEditorInstance] = useState(null);
+  useRemoteCursorStyles(awarenessState, editorInstance);
 
   const completeAuthentication = (data) => {
     accessTokenRef.current = data.accessToken;
@@ -529,7 +530,8 @@ function App() {
       refreshAccessToken().then((token) => { provider.socket.auth = { token, roomId: activeRoomId }; provider.socket.connect(); }, forceSignOut);
     });
 
-    provider.awareness.setLocalStateField("user", { name: username, color: colorFor(username) });
+    // Server overwrites `user` with the authenticated username; this is only the local echo.
+    provider.awareness.setLocalStateField("user", { name: username });
     setAwarenessState(provider.awareness);
 
     const updateUsers = () => {
@@ -594,6 +596,14 @@ function App() {
 
   const handleEditorMount = (editor, monaco) => {
     editorRef.current = editor;
+    setEditorInstance(editor);
+
+    // Tell peers when this user is typing or just moving, so labels show only while active.
+    // The name itself is stamped by the server from the access token, not sent by us.
+    const activity = createActivityTracker((value) =>
+      providerRef.current?.awareness.setLocalStateField("activity", value));
+    editor.onDidDispose(() => activity.dispose());
+    editor.onDidChangeCursorSelection(() => activity.moved());
     
     editor.onDidChangeCursorPosition((e) => {
       const lineNum = e.position.lineNumber;
@@ -602,6 +612,7 @@ function App() {
 
     editor.onDidChangeModelContent((e) => {
       if (!e.isFlush) {
+        activity.typing();
         clearTimeout(typingTimerRef.current);
         typingTimerRef.current = setTimeout(() => {
           const currentHist = yHistory.get(activeFile) || [];
