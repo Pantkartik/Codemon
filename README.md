@@ -205,7 +205,7 @@ cd ../frontend && npm install && npm run dev   # http://localhost:5173
 
 Supabase specifics:
 - The direct host (`db.<ref>.supabase.co`) is IPv6 only. If your network lacks IPv6 the connection will time out; use the Session pooler string from the same dashboard page instead (same port 5432, pooler host). Transaction-pooler mode (port 6543) also works: the code uses no prepared statements or session-level locks.
-- TLS: by default the server certificate is verified. Supabase uses its own CA, so download it from the dashboard and set `DATABASE_SSL_CA` to its PEM text or file path. `DATABASE_SSL=no-verify` is an explicit, less safe escape hatch for development.
+- TLS: by default the server certificate is verified. Supabase uses its own CA. In the dashboard open Project Settings, Database, SSL Configuration and download the certificate. Save it as `backend/certs/prod-ca-2021.crt` and set `DATABASE_SSL_CA=certs/prod-ca-2021.crt`. A relative path is relative to `backend/`; an absolute path, `~/...` or the PEM text itself (newlines written as `\n`) also work. A "self-signed certificate in certificate chain" error means this is missing or wrong. `DATABASE_SSL=no-verify` is an explicit, less safe escape hatch for development.
 - Local Postgres works too: `DATABASE_URL=postgresql://postgres@127.0.0.1:5432/codemon`; TLS is disabled automatically for localhost.
 
 Tests: `cd backend && npm test` runs 29 tests on the in-memory repository. To run the same suite plus the PostgreSQL tests (migrations, concurrency, cascade, constraints, RLS, persistence), point at a disposable database:
