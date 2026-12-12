@@ -1,3 +1,4 @@
+import { authFetch, claimTabId } from '../features/auth/tabSession.js';
 import "./App.css";
 import Editor from "@monaco-editor/react";
 import { MonacoBinding } from "y-monaco";
@@ -121,6 +122,7 @@ function App() {
   const [inviteToken, setInviteToken] = useState(() => INVITE_PATH.exec(window.location.pathname)?.[1] ?? null);
   const socketRef = useRef(null);
   const accessTokenRef = useRef(null);
+  const userIdRef = useRef(null);
   const pendingJoinRef = useRef(null);
   const joinRequestRef = useRef(false);
   accessTokenRef.current = accessToken;
@@ -185,6 +187,7 @@ function App() {
     accessTokenRef.current = data.accessToken;
     setAccessToken(data.accessToken);
     if (data.expiresIn) setTokenLifetime(data.expiresIn);
+    userIdRef.current = data.user.id;
     setUsername(data.user.username);
     setEmail(data.user.email);
     setPassword("");
@@ -199,7 +202,8 @@ function App() {
     let cancelled = false;
     const restoreSession = async () => {
       try {
-        const res = await fetch('/api/auth/refresh-token', { method: 'POST', credentials: 'include' });
+        await claimTabId(); // a duplicated tab must not inherit its source tab's session
+        const res = await authFetch('/api/auth/refresh-token', { method: 'POST' });
         const data = await res.json().catch(() => ({}));
         if (!cancelled && res.ok && data.accessToken && data.user) {
           completeAuthentication(data);
@@ -224,10 +228,9 @@ function App() {
       const body = authMode === 'register'
         ? { username: authIdentifier.trim(), email: email.trim(), password }
         : { identifier: authIdentifier.trim(), password };
-      const res = await fetch(`/api/auth/${authMode}`, {
+      const res = await authFetch(`/api/auth/${authMode}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
         body: JSON.stringify(body)
       });
       const data = await res.json().catch(() => ({}));
@@ -248,10 +251,9 @@ function App() {
     e.preventDefault();
     setAuthError("");
     try {
-      const res = await fetch('/api/auth/verify-otp', {
+      const res = await authFetch('/api/auth/verify-otp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
         body: JSON.stringify({ email: pendingOtpEmail, otp })
       });
       const data = await res.json().catch(() => ({}));
@@ -266,10 +268,9 @@ function App() {
     setAuthError("");
     setAuthMessage("");
     try {
-      const res = await fetch('/api/auth/send-otp', {
+      const res = await authFetch('/api/auth/send-otp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
         body: JSON.stringify({ email: pendingOtpEmail })
       });
       const data = await res.json().catch(() => ({}));
@@ -282,9 +283,10 @@ function App() {
 
   const handleLogout = async () => {
     try {
-      await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
+      await authFetch('/api/auth/logout', { method: 'POST' });
     } finally {
       accessTokenRef.current = null;
+      userIdRef.current = null;
       setAccessToken(null);
       setUsername("");
       setEmail("");
@@ -312,9 +314,12 @@ function App() {
   const refreshAccessToken = () => {
     refreshInFlight.current ??= (async () => {
       try {
-        const res = await fetch('/api/auth/refresh-token', { method: 'POST', credentials: 'include' });
+        const res = await authFetch('/api/auth/refresh-token', { method: 'POST' });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || !data.accessToken) throw new Error(data.message || "Session expired.");
+        // Defence in depth: a refresh may never change who this tab is. Per-tab cookies make this
+        // impossible today; if it ever happens, sign out rather than act as someone else.
+        if (data.user && userIdRef.current && data.user.id !== userIdRef.current) throw new Error("Account changed. Sign in again.");
         accessTokenRef.current = data.accessToken;
         setAccessToken(data.accessToken);
         if (data.expiresIn) setTokenLifetime(data.expiresIn);
