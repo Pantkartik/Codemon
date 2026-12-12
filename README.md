@@ -74,6 +74,10 @@ Product decision to confirm: the brief says a sub-admin shares the admin's power
 
 Member limit: `ORG_MEMBER_LIMIT` (default 50, in `backend/src/config.js`). Enforcement is atomic: in one transaction the repository runs `update organizations set member_count = member_count + 1 where id = $1 and member_count < $2`, then inserts the membership. The UPDATE takes a row lock, so concurrent joins queue and each re-checks the committed count; a failed insert rolls back to a savepoint and releases the seat. Tests fire 20 racers at a limit of 5 on both repositories, and 200 racers at a limit of 10 on PostgreSQL, and assert the exact member count.
 
+## Projects and teams
+
+Inside an organization, admins create projects and teams. A person's effective role on a project is the highest of their direct role and the roles of assigned teams they belong to; org owners and admins are implicit leads. Projects are private to participants and org admins, other organizations always get 404, archived projects are read-only, and every change is recorded in an append-only `project_events` log that the later timeline reads. Design, permission matrix, API and the deliberately deferred list are in [docs/collaboration.md](docs/collaboration.md).
+
 ## Joining: invite links and organization codes
 
 | | Invite link | Organization code |

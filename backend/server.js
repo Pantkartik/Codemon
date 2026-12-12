@@ -19,6 +19,9 @@ import { getPool, describeError } from "./src/db/pool.js";
 import { runMigrations } from "./src/db/migrate.js";
 import { createYjsPostgresPersistence } from "./src/db/yjsPersistence.js";
 import { createOrgRouter } from "./src/orgs/router.js";
+import { createCollabService } from "./src/collab/service.js";
+import { createPgCollabRepository } from "./src/collab/repository.pg.js";
+import { createCollabRouter } from "./src/collab/router.js";
 import { attachDocumentAuthorization, enforceAwarenessIdentity } from "./src/realtime.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -73,7 +76,16 @@ if (process.env.AUTO_MIGRATE === "true") {
     runMigrations().then((applied) => applied.length && console.log(`migrations applied: ${applied.join(", ")}`))
         .catch((error) => console.error("migration failed:", error.message))
 }
-app.use('/api/orgs', createOrgRouter({ service: orgService, requireAuth: [requireActiveSession, withDatabase] }))
+const orgRepo = createPgRepository()
+const collabService = createCollabService({
+    repo: createPgCollabRepository(),
+    getOrgMembership: (orgId, userId) => orgRepo.getMembership(orgId, userId),
+    orgEvents: orgService.events
+})
+const requireOrgApiAuth = [requireActiveSession, withDatabase]
+// Projects and teams first: it authenticates only its own paths (/:orgId/projects, /:orgId/teams) and falls through for the rest.
+app.use('/api/orgs', createCollabRouter({ service: collabService, requireAuth: requireOrgApiAuth }))
+app.use('/api/orgs', createOrgRouter({ service: orgService, requireAuth: requireOrgApiAuth }))
 
 // Room Management
 // rooms[roomId] = { type: 'public'|'private', passkey?: string, adminSocketId: string, users: Set<string> }
