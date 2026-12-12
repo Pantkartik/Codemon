@@ -1,13 +1,14 @@
 import { useEffect } from "react";
+import { remoteCursorCss, labelPlacement } from "./cursorCss.js";
 
-const esc = (value) => String(value).replace(/["\\\n]/g, "");
+const HEAD = /yRemoteSelectionHead-(\d+)/;
 
 /**
- * y-monaco tags every remote selection and caret with a per-client CSS class
- * (yRemoteSelection-<clientId>). Awareness carries each peer's name and colour,
- * so we generate one small rule set per peer and keep it in sync.
+ * y-monaco tags every remote caret with a per-client class. We generate one rule
+ * set per peer from awareness, and after each layout flip any label that would be
+ * clipped by the editor's top or right edge (CSS alone cannot know the line).
  */
-export function useRemoteCursorStyles(awareness) {
+export function useRemoteCursorStyles(awareness, editor) {
   useEffect(() => {
     if (!awareness) return undefined;
     const style = document.createElement("style");
@@ -15,24 +16,42 @@ export function useRemoteCursorStyles(awareness) {
     document.head.appendChild(style);
 
     const render = () => {
-      const rules = [];
-      awareness.getStates().forEach((state, clientId) => {
-        if (clientId === awareness.clientID || !state.user) return;
-        const { name, color } = state.user;
-        rules.push(
-          `.yRemoteSelection-${clientId}{background-color:${color}33}`,
-          `.yRemoteSelectionHead-${clientId}{border-color:${color}}`,
-          `.yRemoteSelectionHead-${clientId}::after{content:"${esc(name)}";background-color:${color}}`,
-        );
-      });
-      style.textContent = rules.join("\n");
+      style.textContent = remoteCursorCss(awareness.getStates(), awareness.clientID);
     };
 
+    let frame = 0;
+    const place = () => {
+      frame = 0;
+      const root = editor?.getDomNode?.();
+      if (!root) return;
+      const editorRect = root.getBoundingClientRect();
+      root.querySelectorAll('[class*="yRemoteSelectionHead-"]').forEach((el) => {
+        const id = HEAD.exec(el.className)?.[1];
+        const state = awareness.getStates().get(Number(id));
+        const name = state?.user?.name;
+        if (!name) return;
+        const labelLength = Math.min(name.length, 24) + (state.activity === "typing" ? 9 : 0);
+        const r = el.getBoundingClientRect();
+        const { flip, alignEnd } = labelPlacement({ headTop: r.top, headLeft: r.left, editorRect, nameLength: labelLength });
+        el.classList.toggle("presence-flip", flip);
+        el.classList.toggle("presence-align-end", alignEnd);
+      });
+    };
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(place); };
+
+    const onChange = () => { render(); schedule(); };
     render();
-    awareness.on("change", render);
+    awareness.on("change", onChange);
+    const disposables = [
+      editor?.onDidScrollChange?.(schedule),
+      editor?.onDidChangeModelContent?.(schedule),
+      editor?.onDidLayoutChange?.(schedule),
+    ];
     return () => {
-      awareness.off("change", render);
+      awareness.off("change", onChange);
+      disposables.forEach((d) => d?.dispose?.());
+      if (frame) cancelAnimationFrame(frame);
       style.remove();
     };
-  }, [awareness]);
+  }, [awareness, editor]);
 }
