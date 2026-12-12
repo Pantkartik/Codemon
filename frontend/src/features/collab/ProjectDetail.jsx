@@ -5,6 +5,7 @@ import { useAction } from "./useAction";
 import MilestonesSection from "./MilestonesSection";
 import { Button, SkeletonRows, Banner, useConfirm } from "../../ui";
 import BugsPanel from "./BugsPanel";
+import TimelinePanel from "./TimelinePanel";
 
 export default function ProjectDetail({ api, org, orgMembers, projectId, initialBugId, onBack }) {
   const [tab, setTab] = useState(initialBugId ? "bugs" : "overview");
@@ -100,12 +101,13 @@ export default function ProjectDetail({ api, org, orgMembers, projectId, initial
       </section>
 
       <nav className="collab-nav" role="tablist" aria-label="Project sections">
-        {[["overview", "Overview"], ["bugs", "Bugs"]].map(([id, label]) => (
+        {[["overview", "Overview"], ["bugs", "Bugs"], ["timeline", "Timeline"]].map(([id, label]) => (
           <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}>{label}</button>
         ))}
       </nav>
 
       {tab === "bugs" && <BugsPanel api={api} project={project} initialBugId={initialBugId} />}
+      {tab === "timeline" && <TimelinePanel api={api} projectId={projectId} orgMembers={orgMembers} />}
       {tab === "overview" && <>
       <MilestonesSection api={api} projectId={projectId} role={project.myRole} locked={archived} onChanged={load} />
 

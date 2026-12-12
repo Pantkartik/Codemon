@@ -602,12 +602,17 @@ export function createPgCollabRepository(db = getPool()) {
         },
 
         // ---- history ----
-        async listEvents({ orgId, projectId, limit, before, bugId }) {
+        async listEvents({ orgId, projectId, limit, before, bugId, prefixes, actorId, since, until }) {
             const { rows } = await q(
                 `select e.*, u.username as actor_name from project_events e left join users u on u.id = e.actor_id
                   where e.org_id = $1 and e.project_id = $2 and ($3::bigint is null or e.id < $3)
                     and ($5::text is null or e.payload->>'bugId' = $5)
-                  order by e.id desc limit $4`, [orgId, projectId, before ?? null, limit, bugId ?? null]);
+                    and ($6::text[] is null or exists (select 1 from unnest($6::text[]) p where left(e.type, length(p)) = p))
+                    and ($7::text is null or e.actor_id::text = $7)
+                    and ($8::timestamptz is null or e.created_at >= $8)
+                    and ($9::timestamptz is null or e.created_at < $9)
+                  order by e.id desc limit $4`,
+                [orgId, projectId, before ?? null, limit, bugId ?? null, prefixes ?? null, actorId ?? null, since ?? null, until ?? null]);
             return rows.map(eventRow);
         },
 
