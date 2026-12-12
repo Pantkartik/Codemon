@@ -79,6 +79,12 @@ export async function ensureAuthDatabase() {
     await databaseConnection;
 }
 
+export async function findUserByUsername(username) {
+    await ensureAuthDatabase();
+    const user = await User.findOne({ username, isVerified: true });
+    return user ? { userId: user._id.toString(), username: user.username } : null;
+}
+
 export function verifyAccessToken(token) {
     const claims = jwt.verify(token, getJwtSecret());
     if (!claims.userId || !claims.username || !claims.email) {
