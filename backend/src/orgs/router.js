@@ -1,5 +1,5 @@
 import express from "express";
-import { isDatabaseUnavailable } from "../db/pool.js";
+import { isDatabaseUnavailable, isDatabaseMisconfigured, describeError } from "../db/pool.js";
 import { APP_URL } from "../config.js";
 import { AppError, badRequest, notFound } from "./errors.js";
 import { createRateLimiter } from "../rateLimit.js";
@@ -74,7 +74,14 @@ export function createOrgRouter({ service, requireAuth, limits = {}, isValidId =
     // eslint-disable-next-line no-unused-vars
     router.use((error, _req, res, _next) => {
         if (error instanceof AppError) return res.status(error.status).json({ code: error.code, message: error.message });
-        if (isDatabaseUnavailable(error)) return res.status(503).json({ code: "unavailable", message: "The database is unavailable. Try again shortly." });
+        if (isDatabaseMisconfigured(error)) {
+            console.error(`org router: database misconfigured: ${describeError(error)}`);
+            return res.status(503).json({ code: "unavailable", message: "The server database is not configured correctly." });
+        }
+        if (isDatabaseUnavailable(error)) {
+            console.error(`org router: database unavailable: ${describeError(error)}`);
+            return res.status(503).json({ code: "unavailable", message: "The database is unavailable. Try again shortly." });
+        }
         console.error("org router error", error);
         return res.status(500).json({ code: "internal", message: "Something went wrong." });
     });

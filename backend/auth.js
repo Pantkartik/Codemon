@@ -3,7 +3,7 @@ import { promisify } from "util";
 import express from "express";
 import jwt from "jsonwebtoken";
 import nodemailer from "nodemailer";
-import { getPool, isDatabaseUnavailable } from "./src/db/pool.js";
+import { getPool, isDatabaseUnavailable, isDatabaseMisconfigured, describeError } from "./src/db/pool.js";
 import * as store from "./src/auth/store.js";
 
 const router = express.Router();
@@ -178,13 +178,21 @@ function handleAuthError(res, error, message) {
     if (error?.code === "23505") {
         return res.status(409).json({ message: "That username or email is already registered." });
     }
+    // Clients get a generic message; the real reason goes to the server log.
+    if (isDatabaseMisconfigured(error)) {
+        console.error(`[auth] ${message} database misconfigured: ${describeError(error)}`);
+        return res.status(503).json({ message: "The server database is not configured correctly." });
+    }
     if (isDatabaseUnavailable(error)) {
+        console.error(`[auth] ${message} database unavailable: ${describeError(error)}`);
         return res.status(503).json({ message: "The database is unavailable. Try again shortly." });
     }
-    if (error.status === 429) {
+    if (error?.status === 503 || error?.status === 429) {
+        // Our own deliberately worded errors (mail not configured, send failed, rate limits).
+        console.error(`[auth] ${message} ${error.status}: ${describeError(error)}`);
         return res.status(error.status).json({ message: error.message });
     }
-    console.error(message, error);
+    console.error(`[auth] ${message}`, describeError(error));
     return res.status(500).json({ message });
 }
 
@@ -324,7 +332,7 @@ router.get("/refresh-token", async (req, res) => {
         );
         return res.status(200).json({ accessToken, user: getSafeUser(user) });
     } catch (error) {
-        if (error.status === 503 || isDatabaseUnavailable(error)) return handleAuthError(res, error, "Unable to refresh your session.");
+        if (error.status === 503 || isDatabaseUnavailable(error) || isDatabaseMisconfigured(error)) return handleAuthError(res, error, "Unable to refresh your session.");
         return res.status(401).json({ message: "Your session has expired. Sign in again." });
     }
 });
