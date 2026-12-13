@@ -33,6 +33,13 @@ export function useRemoteCursorStyles(awareness, editor, selfName) {
         const labelLength = Math.min(name.length, 24) + (state.activity === "typing" ? 9 : 0);
         const r = el.getBoundingClientRect();
         const { flip, alignEnd } = labelPlacement({ headTop: r.top, headLeft: r.left, editorRect, nameLength: labelLength });
+        // Caret at the end of its line: put the label beside it, where there is no text to hide.
+        // Mid-line (or near the right edge) it stays above the caret as a compact tag.
+        const model = editor.getModel?.();
+        const hit = editor.getTargetAtClientPoint?.(r.left + 4, r.top + r.height / 2);
+        const pos = hit?.position;
+        const atLineEnd = Boolean(pos && model && pos.column >= model.getLineMaxColumn(pos.lineNumber));
+        el.classList.toggle("presence-inline", atLineEnd && !alignEnd);
         el.classList.toggle("presence-flip", flip);
         el.classList.toggle("presence-align-end", alignEnd);
       });
