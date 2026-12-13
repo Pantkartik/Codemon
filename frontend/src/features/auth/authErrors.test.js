@@ -20,3 +20,8 @@ test("a 404 from the platform points at misconfiguration", () => {
 test("other statuses without a message keep the generic fallback", () => {
   assert.equal(authFailureMessage(400, {}), "Authentication failed.");
 });
+
+test("the status code is included for any 5xx, not only 500", () => {
+  assert.match(authFailureMessage(502, {}), /502/);
+  assert.match(authFailureMessage(503, {}), /503/);
+});

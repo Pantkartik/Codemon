@@ -283,8 +283,8 @@ function App() {
         const res = await authFetch('/api/auth/refresh-token', { method: 'POST' });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || !data.accessToken) {
-          const failure = new Error(res.status >= 500 ? authFailureMessage(res.status, data) : (data.message || "Session expired."));
-          failure.serverFault = res.status >= 500;
+          const failure = new Error(res.status !== 401 ? authFailureMessage(res.status, data, "Session expired.") : (data.message || "Session expired."));
+          failure.serverFault = res.status >= 500 || res.status === 404;
           throw failure;
         }
         // Defence in depth: a refresh may never change who this tab is. Per-tab cookies make this
