@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import * as Y from "yjs";
 import {
   COMMENT_PALETTE, MAX_COMMENT_LENGTH, addComment, anchorAt, cleanText, commentCss, commentsForFile, deleteComment,
-  editComment, isHexColor, labelText, loadCommentColor, normalizeColor, recolorAuthor, resolveIndex, saveCommentColor, triggerLength,
+  editComment, authorInitial, timeAgo, isHexColor, labelText, loadCommentColor, normalizeColor, recolorAuthor, resolveIndex, saveCommentColor, triggerLength,
 } from "./commentModel.js";
 import { createFile, deleteEntry, makeContext, renameEntry } from "../explorer/fileOps.js";
 
@@ -108,7 +108,7 @@ test("css only carries validated ids and colours, so a peer cannot inject styles
   assert.equal(css, ".cmt-label.cmt-c-cabc123456,.cmt-card.cmt-c-cabc123456{--cc:#aabbcc}");
   assert.equal(normalizeColor("javascript:1"), "#e0af68");
   assert.ok(COMMENT_PALETTE.every(isHexColor));
-  assert.equal(labelText({ author: "ana\nbob" }), "\u{1F4AC} ana bob");
+  assert.equal(labelText({ author: "ana\nbob" }), "ana bob");
 });
 
 test("the colour setting persists per user and survives bad storage", () => {
@@ -139,4 +139,32 @@ test("label text keeps 4.5:1 contrast on the tint for any chosen colour in both 
       assert.ok(ratio(rgb(t.text), bg) >= 4.5, `${name} ${colour}: ${ratio(rgb(t.text), bg).toFixed(2)}`);
     }
   }
+});
+
+test("pressing Enter or typing at the end of a commented line does not drag the comment down", () => {
+  const { doc } = room("alpha\nbeta\n");
+  const text = doc.getMap("files").get("main.js");
+  addComment(doc, { file: "main.js", anchor: anchorAt(doc, "main.js", 5), text: "on alpha", author: "ana" });
+  const where = () => text.toString().slice(0, resolveIndex(doc, commentsForFile(doc, "main.js")[0])).split("\n").length;
+  assert.equal(where(), 1);
+  text.insert(5, "\n");        // Enter at the end of line 1
+  assert.equal(where(), 1);
+  text.insert(6, "\n\nxyz");    // more blank lines, then typing on the new line
+  assert.equal(where(), 1);
+  text.insert(5, " tail");      // typing at the end of the commented line itself
+  assert.equal(where(), 1);
+  text.insert(0, "top\n");      // a line added above shifts it down with the code, as it should
+  assert.equal(where(), 2);
+});
+
+test("relative time and initials", () => {
+  const now = 1_000_000_000_000;
+  assert.equal(timeAgo(now - 5_000, now), "just now");
+  assert.equal(timeAgo(now - 5 * 60_000, now), "5 min ago");
+  assert.equal(timeAgo(now - 3 * 3_600_000, now), "3 h ago");
+  assert.equal(timeAgo(now - 2 * 86_400_000, now), "2 d ago");
+  assert.equal(timeAgo(null, now), "");
+  assert.equal(authorInitial("kartik"), "K");
+  assert.equal(authorInitial("@ana"), "A");
+  assert.equal(authorInitial(""), "?");
 });

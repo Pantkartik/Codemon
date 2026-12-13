@@ -1,4 +1,4 @@
-import { MAX_COMMENT_LENGTH, addComment, anchorAt, commentCss, commentsForFile, deleteComment, editComment, labelText, resolveIndex, triggerLength } from "./commentModel.js";
+import { MAX_COMMENT_LENGTH, addComment, anchorAt, commentCss, commentsForFile, deleteComment, editComment, labelText, resolveIndex, timeAgo, authorInitial, triggerLength } from "./commentModel.js";
 
 const ID_CLASS = /\bcmt-i-(c[a-z0-9]+)/;
 
@@ -61,7 +61,9 @@ export function createCommentsController({ editor, monaco, ctx, notify = () => {
           range: new monaco.Range(p.line, p.column, p.line, p.column),
           options: {
             showIfCollapsed: true, // Monaco drops injected text on an empty range without this
-            after: { content: ` ${labelText(c)}`, inlineClassName: `cmt-label cmt-c-${c.id} cmt-i-${c.id}`, cursorStops: monaco.editor.InjectedTextCursorStops?.None },
+            // Never grow with typing at the edges: the label is display-only and must not swallow what is typed next to it.
+            stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
+            after: { content: labelText(c), inlineClassName: `cmt-label cmt-c-${c.id} cmt-i-${c.id}${card?.id === c.id ? " cmt-open" : ""}`, cursorStops: monaco.editor.InjectedTextCursorStops?.None },
           },
         });
       }
@@ -149,25 +151,33 @@ export function createCommentsController({ editor, monaco, ctx, notify = () => {
     if (!card) return;
     editor.removeContentWidget(card.widget);
     card = null;
+    schedule();
   }
 
   function showCard(comment, editing = false) {
     const { user } = ctx();
     const pos = positionOf(comment);
     if (!pos) { closeCard(); return; }
+    const prevId = card?.id;
     if (card) editor.removeContentWidget(card.widget);
 
     const node = el("div", `cmt-card cmt-c-${comment.id}`);
     node.setAttribute("role", "dialog");
     node.setAttribute("aria-label", `Comment by ${comment.author}`);
     const head = el("div", "cmt-head");
-    head.append(el("strong", "cmt-author", `@${comment.author}`), el("span", "cmt-muted", " wrote"));
-    const when = el("time", "cmt-muted cmt-when", new Date(comment.updatedAt || comment.createdAt).toLocaleString());
-    when.title = comment.updatedAt ? "Edited" : "Posted";
-    const x = el("button", "cmt-x", "×");
+    const avatar = el("span", "cmt-avatar", authorInitial(comment.author));
+    avatar.setAttribute("aria-hidden", "true");
+    const who = el("div", "cmt-who");
+    who.append(el("strong", "cmt-author", comment.author));
+    const stamp = comment.updatedAt || comment.createdAt;
+    const when = el("time", "cmt-muted cmt-when", `${comment.updatedAt ? "edited " : ""}${timeAgo(stamp)}`);
+    when.dateTime = new Date(stamp).toISOString();
+    when.title = `${comment.updatedAt ? "Edited" : "Posted"} ${new Date(stamp).toLocaleString()}`;
+    who.append(when);
+    const x = el("button", "cmt-x", "\u00d7");
     x.type = "button"; x.setAttribute("aria-label", "Close comment");
     x.addEventListener("click", closeCard);
-    head.append(when, x);
+    head.append(avatar, who, x);
     node.append(head);
 
     if (editing) {
@@ -197,7 +207,7 @@ export function createCommentsController({ editor, monaco, ctx, notify = () => {
     } else {
       node.append(el("p", "cmt-text", comment.text));
       if (comment.author === user) {
-        const actions = el("div", "cmt-actions");
+        const actions = el("div", "cmt-actions cmt-actions-end");
         const edit = el("button", "cmt-btn", "Edit");
         const del = el("button", "cmt-btn cmt-btn-danger", "Delete");
         edit.type = del.type = "button";
@@ -223,6 +233,7 @@ export function createCommentsController({ editor, monaco, ctx, notify = () => {
     };
     editor.addContentWidget(widget);
     card = { id: comment.id, widget, node, editing };
+    if (prevId !== comment.id) schedule(); // marks the open comment's label
   }
 
   // ---- editor events
