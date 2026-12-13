@@ -1,0 +1,21 @@
+import * as monaco from "monaco-editor";
+import EditorWorker from "monaco-editor/esm/vs/editor/editor.worker?worker";
+import * as Y from "yjs";
+import { MonacoBinding } from "y-monaco";
+import { createRemoteEditGate } from "../src/features/presence/remoteEditGate.js";
+self.MonacoEnvironment = { getWorker: () => new EditorWorker() };
+const mk = (id) => {
+  const doc = new Y.Doc(); const text = doc.getText("t");
+  const model = monaco.editor.createModel("", "plaintext");
+  const editor = monaco.editor.create(document.getElementById(id), { model, automaticLayout: true, editContext: false });
+  const binding = new MonacoBinding(text, model, new Set([editor]));
+  return { doc, text, model, editor, binding };
+};
+const A = mk("a"), B = mk("b");
+A.doc.on("update", (u, o) => { if (o !== "net") Y.applyUpdate(B.doc, u, "net"); });
+B.doc.on("update", (u, o) => { if (o !== "net") Y.applyUpdate(A.doc, u, "net"); });
+const gate = createRemoteEditGate(B.doc, () => B.binding);
+const log = { content: [], cursor: [] };
+B.editor.onDidChangeModelContent(() => log.content.push(gate.isRemote()));
+B.editor.onDidChangeCursorSelection(() => log.cursor.push(gate.isRemote()));
+window.__t = { A, B, log };

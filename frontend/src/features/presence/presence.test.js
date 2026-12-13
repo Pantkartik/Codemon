@@ -127,3 +127,19 @@ test("provider forwards only this client's own awareness, never what it heard fr
   assert.equal(sent.filter(([e]) => e === "awareness-update").length, 1, "own changes still go out");
   provider.destroy(); peer.destroy();
 });
+
+import { createRemoteEditGate } from "./remoteEditGate.js";
+
+test("edit gate: a peer's change is remote while observers run, the local binding's is not", () => {
+  const a = new Y.Doc(); const b = new Y.Doc();
+  const binding = {};
+  const gate = createRemoteEditGate(b, () => binding);
+  const seen = [];
+  b.getText("t").observe(() => seen.push(gate.isRemote()));
+  a.getText("t").insert(0, "hi");
+  Y.applyUpdate(b, Y.encodeStateAsUpdate(a)); // network update: origin is not the binding
+  b.transact(() => b.getText("t").insert(2, "!"), binding); // what y-monaco does for local typing
+  assert.deepEqual(seen, [true, false]);
+  assert.equal(gate.isRemote(), false, "gate resets after the transaction");
+  gate.dispose();
+});
