@@ -22,9 +22,10 @@ function Editor() {
           <span className="l">  <b className="k">const</b> token = <b className="k">await</b> <b className="f">rotate</b>(session.id);</span>
           <span className="l">  <b className="k">if</b> (!token) <b className="k">return</b> <b className="f">signOut</b>(session);</span>
           <span className="l typing">  <b className="k">return</b> {"{"} ...session, token {"}"};</span>
+          <span className="l"><b className="c">  // merged by Yjs, no conflicts</b></span>
           <span className="l">{"}"}</span>
         </code>
-        <span className="lp-caret c1" style={{ "--c": asha, "--col": 1, "--row": 4 }}><em>Asha</em></span>
+        <span className="lp-caret c1" style={{ "--c": asha, "--col": 1, "--row": 5 }}><em>Asha</em></span>
         <span className="lp-caret c2 follow" style={{ "--c": rohan, "--col": 31, "--row": 3 }}><em>Rohan</em></span>
       </pre>
       <div className="lp-row"><i className="lp-live" /> Asha and Rohan are editing · synced</div>
@@ -45,6 +46,7 @@ function Bug() {
         <span data-done>Open</span><span data-done>In progress</span><span data-now>In review</span><span>Closed</span>
       </div>
       <div className="lp-row"><span className="lp-avatars"><i style={{ background: colorFor("rohan") }}>R</i></span><span>Resolver requested. A lead approves the close.</span></div>
+      <div className="lp-bubble"><span style={{ "--c": colorFor("asha") }}>@asha</span> can you check the refresh path before we close this?</div>
     </div>
   );
 }
@@ -54,6 +56,7 @@ function Timeline() {
     ["Asha joined Project Atlas", "10:02", "asha"],
     ["Rohan closed a bug", "10:14", "rohan"],
     ["Milestone “Beta” moved to Friday", "10:31", "meera"],
+    ["Team Frontend assigned to Atlas", "10:40", "dev"],
   ];
   return (
     <div className="lp-card-body">
