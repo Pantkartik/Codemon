@@ -1,6 +1,11 @@
 import { useEffect, useState } from "react";
 import { Banner, Button, Field, ThemeToggle, useShake } from "../../ui";
 import { authRules, validateAll } from "../../ui/validate";
+import Mark from "../landing/Mark";
+import Scene from "../landing/Scene";
+import "../landing/landing.css";
+
+const POINTS = ["Live cursors and shared editing", "Projects, teams and a bug tracker", "Roles and invites you control"];
 
 /**
  * Sign in, create account and one-time-code steps. State and network calls stay in App;
@@ -32,11 +37,22 @@ export default function AuthScreen({
   };
 
   return (
-    <main className="ui-page">
-      {onHome && <div style={{ position: "absolute", top: 12, left: 12 }}><Button variant="ghost" size="sm" icon="arrow-left" onClick={onHome}>Home</Button></div>}
-      <div style={{ position: "absolute", top: 12, right: 12 }}><ThemeToggle /></div>
-      <div className="ui-auth">
-        <div className="ui-card ui-auth-card ui-enter" ref={cardRef}>
+    <main className="lp ui-page lp-auth">
+      <Scene variant="lake" />
+      <div className="lp-auth-top">
+        {onHome ? <button type="button" className="ui-brand lp-auth-brand" onClick={onHome} aria-label="Back to the Codemon home page"><Mark /> codemon</button> : <span className="ui-brand lp-auth-brand"><Mark /> codemon</span>}
+        <div className="lp-auth-actions">
+          {onHome && <Button variant="ghost" size="sm" icon="arrow-left" onClick={onHome}>Home</Button>}
+          <ThemeToggle />
+        </div>
+      </div>
+      <div className="ui-auth lp-auth-grid">
+        <aside className="lp-auth-copy">
+          <p className="lp-eyebrow">{mode === "register" ? "Start a project team" : "Welcome back"}</p>
+          <h2>{mode === "register" ? "Build the next thing, together." : "Pick up where your team left off."}</h2>
+          <ul>{POINTS.map((t) => <li key={t}><span aria-hidden="true">✓</span>{t}</li>)}</ul>
+        </aside>
+        <div className="ui-card ui-auth-card lp-auth-card ui-enter" ref={cardRef}>
           <div className="ui-auth-head">
             <div className="ui-brand-mark lg" aria-hidden="true">m</div>
             <h1>{step === "otp" ? "Check your email" : "Welcome to codemon"}</h1>
