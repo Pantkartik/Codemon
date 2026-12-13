@@ -67,3 +67,12 @@ test("server.js boots, reports the database, answers requests, and logs the caus
         assert.equal(bad.status, 400);
     } finally { child.kill(); }
 });
+
+test("describeUnavailable names permanent causes without leaking host or credentials", async () => {
+    const { describeUnavailable } = await import("../src/db/pool.js");
+    assert.match(describeUnavailable({ code: "SELF_SIGNED_CERT_IN_CHAIN", message: "self-signed certificate in certificate chain" }), /TLS certificate/);
+    assert.match(describeUnavailable({ code: "ENOTFOUND", message: "getaddrinfo ENOTFOUND db.secret-ref.supabase.co" }), /pooler/);
+    assert.doesNotMatch(describeUnavailable({ code: "ENOTFOUND", message: "getaddrinfo ENOTFOUND db.secret-ref.supabase.co" }), /secret-ref/);
+    assert.match(describeUnavailable({ code: "ETIMEDOUT" }), /timed out/);
+    assert.equal(describeUnavailable({ code: "57P01", message: "terminating connection" }), null);
+});

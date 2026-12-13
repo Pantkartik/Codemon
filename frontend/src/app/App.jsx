@@ -1,4 +1,5 @@
 import { authFetch, claimTabId } from '../features/auth/tabSession.js';
+import { authFailureMessage } from '../features/auth/authErrors.js';
 import "./App.css";
 import Editor from "@monaco-editor/react";
 import { MonacoBinding } from "y-monaco";
@@ -163,7 +164,7 @@ function App() {
           }
           completeAuthentication(data);
         } else if (!cancelled && res.status !== 401) {
-          setAuthError(data.message || "Could not restore your session. Please sign in.");
+          setAuthError(authFailureMessage(res.status, data, "Could not restore your session. Please sign in."));
         }
       } catch {
         if (!cancelled) setAuthError("Could not connect to the authentication service.");
@@ -191,7 +192,7 @@ function App() {
         body: JSON.stringify(body)
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.message || "Authentication failed.");
+      if (!res.ok) throw new Error(authFailureMessage(res.status, data));
       // Email verification disabled on the server: the response already carries a session.
       if (data.accessToken && data.user) return completeAuthentication(data);
       setPendingOtpEmail(data.email);
@@ -268,19 +269,24 @@ function App() {
   // authenticates by itself. Concurrent callers share one request: two simultaneous rotations of the
   // same cookie would look like token theft to the server.
   const refreshInFlight = useRef(null);
-  const forceSignOut = () => {
+  const forceSignOut = (error) => {
     accessTokenRef.current = null;
     clearActiveRoom();
     setAccessToken(null);
     setView('onboarding');
-    setAuthError("Your session expired. Please sign in again.");
+    // A crashed server is not an expired session: keep its diagnosis (see authFailureMessage).
+    setAuthError(error?.serverFault ? error.message : "Your session expired. Please sign in again.");
   };
   const refreshAccessToken = () => {
     refreshInFlight.current ??= (async () => {
       try {
         const res = await authFetch('/api/auth/refresh-token', { method: 'POST' });
         const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data.accessToken) throw new Error(data.message || "Session expired.");
+        if (!res.ok || !data.accessToken) {
+          const failure = new Error(res.status !== 401 ? authFailureMessage(res.status, data, "Session expired.") : (data.message || "Session expired."));
+          failure.serverFault = res.status >= 500 || res.status === 404;
+          throw failure;
+        }
         // Defence in depth: a refresh may never change who this tab is. Per-tab cookies make this
         // impossible today; if it ever happens, sign out rather than act as someone else.
         if (data.user && userIdRef.current && data.user.id !== userIdRef.current) throw new Error("Account changed. Sign in again.");

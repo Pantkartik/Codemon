@@ -53,7 +53,9 @@ export function getPool() {
     pool = new pg.Pool({
         connectionString: url,
         ssl: sslConfig(url),
-        max: Number(process.env.DATABASE_POOL_MAX) || 10,
+        // Serverless (Vercel) runs many short-lived instances, each with its own pool; with a pooler in front
+        // (Supabase port 6543) one connection per instance is plenty and avoids exhausting the pooler's limit.
+        max: Number(process.env.DATABASE_POOL_MAX) || (process.env.VERCEL ? 1 : 10),
         connectionTimeoutMillis: 5000,
         idleTimeoutMillis: 30_000
     });
@@ -74,6 +76,20 @@ const UNAVAILABLE = new Set(["ECONNREFUSED", "ENOTFOUND", "ETIMEDOUT", "ECONNRES
 // database outages hides the real cause.
 export const isDatabaseUnavailable = (error) =>
     UNAVAILABLE.has(error?.code) || /timeout exceeded when trying to connect|self[- ]signed certificate|unable to verify the first certificate|certificate has expired/i.test(error?.message ?? "");
+
+/**
+ * Why the database cannot be reached, as a short client-safe phrase (never host names or credentials).
+ * "unavailable" alone sent people to wait when the cause was permanent, such as an untrusted TLS certificate
+ * (Supabase signs with its own CA) or an IPv6-only host that Vercel cannot reach.
+ */
+export function describeUnavailable(error) {
+    const text = `${error?.code ?? ""} ${error?.message ?? ""}`;
+    if (/self[- ]signed certificate|unable to verify|certificate|SELF_SIGNED|UNABLE_TO_VERIFY|CERT_/i.test(text)) return "its TLS certificate is not trusted; set DATABASE_SSL_CA or DATABASE_SSL=no-verify";
+    if (/ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH/.test(text)) return "its host cannot be resolved or reached (IPv6-only direct hosts fail on Vercel; use the Supabase pooler host)";
+    if (/ETIMEDOUT|timeout exceeded/i.test(text)) return "the connection timed out";
+    if (/ECONNREFUSED|ECONNRESET/.test(text)) return "the connection was refused or reset (check the host and port)";
+    return null;
+}
 
 // Wrong credentials or database name are configuration problems, not outages.
 const DB_AUTH_CODES = new Set(["28P01", "28000", "3D000"]);

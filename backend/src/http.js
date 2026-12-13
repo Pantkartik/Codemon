@@ -1,5 +1,7 @@
-import { isDatabaseUnavailable, isDatabaseMisconfigured, describeError } from "./db/pool.js";
+import { isDatabaseUnavailable, isDatabaseMisconfigured, describeError, describeUnavailable } from "./db/pool.js";
 import { AppError, notFound } from "./orgs/errors.js";
+
+const unavailableMessage = (error) => { const why = describeUnavailable(error); return why ? `The database is unavailable: ${why}.` : "The database is unavailable. Try again shortly." };
 
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -23,7 +25,7 @@ export const errorHandler = (label) => (error, _req, res, _next) => {
     }
     if (isDatabaseUnavailable(error)) {
         console.error(`${label}: database unavailable: ${describeError(error)}`);
-        return res.status(503).json({ code: "unavailable", message: "The database is unavailable. Try again shortly." });
+        return res.status(503).json({ code: "unavailable", message: unavailableMessage(error) });
     }
     console.error(`${label} error`, error);
     return res.status(500).json({ code: "internal", message: "Something went wrong." });
