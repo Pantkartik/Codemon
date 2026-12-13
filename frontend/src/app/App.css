@@ -41,9 +41,9 @@
   margin-bottom: 1px;
   background-color: #60a5fa;
   color: #0f172a;
-  font-size: 10px;
-  line-height: 14px;
-  padding: 1px 6px;
+  font-size: 9.5px;
+  line-height: 12px;
+  padding: 0 6px;
   border-radius: 4px 4px 4px 0;
   white-space: nowrap;
   max-width: 220px;
@@ -54,6 +54,16 @@
   font-family: 'Plus Jakarta Sans', sans-serif;
   z-index: 10;
   transition: opacity var(--dur-standard, 250ms) var(--ease, ease);
+}
+
+/* Caret at the end of its line: label sits beside the caret, vertically centred, so it never covers code. */
+.yRemoteSelectionHead.presence-inline::after {
+  bottom: auto;
+  top: 50%;
+  left: 5px;
+  margin: 0;
+  transform: translateY(-50%);
+  border-radius: 4px;
 }
 
 /* Caret near the top of the editor: show the label below it instead. */
@@ -70,6 +80,7 @@
   right: -2px;
   border-radius: 4px 4px 0 4px;
 }
+.yRemoteSelectionHead.presence-inline.presence-flip::after { top: 50%; bottom: auto; margin: 0; }
 .yRemoteSelectionHead.presence-flip.presence-align-end::after {
   border-radius: 4px 0 4px 4px;
 }
@@ -186,18 +197,27 @@
    The colour is only ever a border and a light tint behind normal theme text, so contrast holds for any hue
    in both themes (checked in comments.test.js; keep 22% in sync with that test). ---- */
 .cmt-label, .cmt-card, .cmt-composer { --cc: #e0af68; --cmt-tint: color-mix(in srgb, var(--cc) 22%, var(--surface)); }
-.cmt-label { margin-left: 8px; padding: 0 6px; border: 1px solid var(--cc); border-radius: 4px; background: var(--cmt-tint); color: var(--text); font: 600 11px/16px 'Plus Jakarta Sans', sans-serif; cursor: pointer; white-space: nowrap; }
-.cmt-label:hover { background: color-mix(in srgb, var(--cc) 38%, var(--surface)); }
-.cmt-card, .cmt-composer { box-sizing: border-box; width: min(360px, 90%); padding: 8px 10px; border: 1px solid var(--cc); border-left-width: 4px; border-radius: 6px; background: var(--cmt-tint); color: var(--text); font: 400 12px/1.45 'Plus Jakarta Sans', sans-serif; box-shadow: var(--shadow-lg); }
-.cmt-composer { margin: 4px 0 0 56px; }
-.cmt-card { z-index: 50; }
-.cmt-head { display: flex; align-items: baseline; gap: 4px; margin-bottom: 4px; }
-.cmt-author { font-weight: 700; }
+/* Label pill at the end of the line: author-colour dot + name, a quiet tint, clearer on hover and while its card is open. */
+.cmt-label { margin-left: 10px; padding: 0 8px 0 6px; border: 1px solid color-mix(in srgb, var(--cc) 70%, transparent); border-radius: var(--r-pill, 999px); background: var(--cmt-tint); color: var(--text); font: 600 11px/16px 'Plus Jakarta Sans', sans-serif; cursor: pointer; white-space: nowrap; transition: background-color var(--dur-hover, 90ms) linear, border-color var(--dur-hover, 90ms) linear, box-shadow var(--dur-quick, 150ms) var(--ease, ease); }
+.cmt-label::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 5px; border-radius: 50%; background: var(--cc); vertical-align: 0; box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 25%, transparent); }
+.cmt-label:hover { background: color-mix(in srgb, var(--cc) 38%, var(--surface)); border-color: var(--cc); }
+.cmt-label.cmt-open { background: color-mix(in srgb, var(--cc) 42%, var(--surface)); border-color: var(--cc); box-shadow: 0 0 0 2px color-mix(in srgb, var(--cc) 35%, transparent); }
+.cmt-card, .cmt-composer { box-sizing: border-box; width: min(360px, 90%); padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--cc) 55%, var(--line)); border-top: 3px solid var(--cc); border-radius: var(--r-md, 8px); background: var(--surface); color: var(--text); font: 400 12px/1.5 'Plus Jakarta Sans', sans-serif; box-shadow: var(--shadow-lg); }
+.cmt-composer { margin: 4px 0 0 56px; background: var(--cmt-tint); }
+.cmt-card { z-index: 50; animation: cmt-in var(--dur-quick, 150ms) var(--ease, ease) both; }
+@keyframes cmt-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+.cmt-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.cmt-avatar { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--cc); color: #0b0b0e; font-size: 11px; font-weight: 700; }
+.cmt-who { display: flex; flex-direction: column; min-width: 0; flex: 1; line-height: 1.25; }
+.cmt-author { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cmt-muted { color: var(--muted); }
-.cmt-when { margin-left: auto; font-size: 11px; }
-.cmt-x { margin-left: 6px; border: 0; background: transparent; color: var(--muted); font-size: 16px; line-height: 1; cursor: pointer; }
-.cmt-x:hover { color: var(--text); }
-.cmt-text { margin: 0 0 6px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow-y: auto; }
+.cmt-when { font-size: 11px; }
+.cmt-x { flex: none; width: 22px; height: 22px; border: 0; border-radius: var(--r-sm, 6px); background: transparent; color: var(--muted); font-size: 16px; line-height: 1; cursor: pointer; transition: background-color var(--dur-hover, 90ms) linear, color var(--dur-hover, 90ms) linear; }
+.cmt-x:hover { color: var(--text); background: var(--raised); }
+.cmt-x:focus-visible, .cmt-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.cmt-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow-y: auto; }
+.cmt-actions-end { justify-content: flex-end; padding-top: 6px; border-top: 1px solid var(--line); }
+@media (prefers-reduced-motion: reduce) { .cmt-card { animation: none; } .cmt-label, .cmt-x { transition: none; } }
 .cmt-input { width: 100%; box-sizing: border-box; resize: none; padding: 6px 8px; border: 1px solid var(--line-strong); border-radius: 4px; background: var(--field, var(--surface)); color: var(--text); font: inherit; }
 .cmt-input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 0; }
 .cmt-error { min-height: 0; color: var(--danger); font-size: 11px; }
