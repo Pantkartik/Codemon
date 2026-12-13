@@ -22,6 +22,7 @@ import { loadCommentColor, recolorAuthor, saveCommentColor } from "../features/c
 import CommentColorPicker from "../features/comments/CommentColorPicker";
 import { blameFlagText } from "../features/presence/blameFlag";
 import { createActivityTracker } from "../features/presence/activity";
+import { createRemoteEditGate } from "../features/presence/remoteEditGate";
 
 const INVITE_PATH = /^\/join\/([\w-]{20,128})$/;
 
@@ -646,8 +647,10 @@ function App() {
     // The name itself is stamped by the server from the access token, not sent by us.
     const activity = createActivityTracker((value) =>
       providerRef.current?.awareness.setLocalStateField("activity", value));
-    editor.onDidDispose(() => activity.dispose());
-    editor.onDidChangeCursorSelection(() => activity.moved());
+    // A peer's edit also fires Monaco's content and cursor events here; only the local user's own input counts as activity, blame or history.
+    const remoteEdit = createRemoteEditGate(live.current.ydoc, () => bindingRef.current);
+    editor.onDidDispose(() => { activity.dispose(); remoteEdit.dispose(); });
+    editor.onDidChangeCursorSelection(() => { if (!remoteEdit.isRemote()) activity.moved(); });
     
     editor.onDidChangeCursorPosition((e) => {
       const lineNum = e.position.lineNumber;
@@ -655,7 +658,7 @@ function App() {
     });
 
     editor.onDidChangeModelContent((e) => {
-      if (!e.isFlush) {
+      if (!e.isFlush && !remoteEdit.isRemote()) {
         activity.typing();
         clearTimeout(typingTimerRef.current);
         const edited = live.current.activeFile;
