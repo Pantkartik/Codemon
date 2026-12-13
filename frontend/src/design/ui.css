@@ -168,3 +168,6 @@ textarea.ui-input { padding: var(--s-2) var(--s-3); min-height: 72px; resize: ve
 @media (hover: none) { .ui-reveal { opacity: 1; } }
 
 .ui-mb { margin-bottom: var(--s-4); }
+
+/* Lobby section headings (My rooms / Public rooms) */
+.ui-section-title { margin: 0 0 var(--s-3); font-size: var(--text-lg); font-weight: 600; color: var(--text); }
