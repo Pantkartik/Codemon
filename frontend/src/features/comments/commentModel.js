@@ -45,7 +45,10 @@ export function anchorAt(doc, file, index) {
   const text = fileText(doc, file);
   if (!text) return null;
   const clamped = Math.max(0, Math.min(index, text.length));
-  return Y.relativePositionToJSON(Y.createRelativePositionFromTypeIndex(text, clamped));
+  // assoc -1 binds the anchor to the character on its LEFT. With the default (right) binding, pressing
+  // Enter at the end of the commented line inserts the new "\n" before the character the anchor sits
+  // on, so the label rode down with the cursor on every Enter and the next line could not be typed on.
+  return Y.relativePositionToJSON(Y.createRelativePositionFromTypeIndex(text, clamped, -1));
 }
 
 /** Current index of a comment in its file, or null if the anchor no longer resolves. */
@@ -115,7 +118,7 @@ export function moveComments(doc, from, to, newText) {
   map.forEach((c, id) => {
     if (c?.file !== from) return;
     const index = resolveIndex(doc, c) ?? 0;
-    const anchor = Y.relativePositionToJSON(Y.createRelativePositionFromTypeIndex(newText, Math.min(index, newText.length)));
+    const anchor = Y.relativePositionToJSON(Y.createRelativePositionFromTypeIndex(newText, Math.min(index, newText.length), -1));
     map.set(id, { ...c, file: to, anchor });
   });
 }
@@ -134,7 +137,21 @@ export function commentCss(comments) {
   return rules.join("\n");
 }
 
-export const labelText = (c) => `\u{1F4AC} ${String(c.author).replace(/[\r\n]+/g, " ").slice(0, 24)}`;
+/** "just now", "5 min ago", "3 h ago", or a short date for anything older than a week. */
+export function timeAgo(ts, now = Date.now(), locale) {
+  const t = Number(ts);
+  if (!Number.isFinite(t) || t <= 0) return "";
+  const s = Math.max(0, Math.round((now - t) / 1000));
+  if (s < 45) return "just now";
+  if (s < 3600) return `${Math.max(1, Math.round(s / 60))} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  if (s < 7 * 86400) return `${Math.round(s / 86400)} d ago`;
+  return new Date(t).toLocaleDateString(locale, { month: "short", day: "numeric" });
+}
+
+export const authorInitial = (name) => (String(name ?? "").replace(/^@/, "").trim()[0] || "?").toUpperCase();
+
+export const labelText = (c) => `${String(c.author).replace(/[\r\n]+/g, " ").slice(0, 24)}`;
 
 const storageKey = (user) => `codemon.commentColor:${user}`;
 export function loadCommentColor(storage, user) {
