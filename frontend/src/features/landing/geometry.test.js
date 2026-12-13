@@ -55,3 +55,23 @@ test("stars are reproducible", () => {
   assert.deepEqual(stars(1, 10), stars(1, 10));
   assert.equal(stars(1, 10).length, 10);
 });
+
+import { cloud, shafts, motes } from "./geometry.js";
+
+test("clouds are made of 6-8 puffs inside a sane box", () => {
+  const c = cloud(3, 500, 200, 300);
+  assert.ok(c.length >= 6 && c.length <= 8);
+  for (const [cx, , rx, ry, o] of c) { assert.ok(cx >= 300 && cx <= 700); assert.ok(rx > 0 && ry > 0 && ry < rx); assert.ok(o > 0 && o <= 1); }
+});
+
+test("shafts fan out from the light source and start at it", () => {
+  const s = shafts(1200, 250, 5, 40);
+  assert.equal(s.length, 5);
+  for (const q of s) { assert.equal(q[0], 1200); assert.equal(q[1], 250); assert.ok(q[3] > 250); }
+  assert.ok(s[0][2] < s[4][2], "left to right");
+});
+
+test("motes are reproducible and inside the frame", () => {
+  assert.deepEqual(motes(2, 12), motes(2, 12));
+  for (const [l, t] of motes(2, 12)) { assert.ok(l >= 0 && l <= 100); assert.ok(t >= 45 && t <= 95); }
+});

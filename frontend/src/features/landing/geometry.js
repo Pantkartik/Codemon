@@ -123,3 +123,38 @@ export function stars(seed, count, width = 1600, height = 420) {
   const rand = rng(seed);
   return Array.from({ length: count }, () => [r1(rand() * width), r1(rand() * height), r1(0.5 + rand() * 0.8), r1(rand() * 6)]);
 }
+
+/** A cumulus-style cloud as overlapping soft ellipses with a flat-ish base: [cx, cy, rx, ry, opacity]. */
+export function cloud(seed, cx, cy, width) {
+  const rand = rng(seed);
+  const puffs = [];
+  const n = 6 + Math.floor(rand() * 3);
+  for (let i = 0; i < n; i += 1) {
+    const t = i / (n - 1);
+    const hump = Math.sin(t * Math.PI); // taller in the middle
+    const rx = width * (0.16 + rand() * 0.1) * (0.6 + 0.5 * hump);
+    const ry = rx * (0.42 + rand() * 0.16);
+    puffs.push([r1(cx - width / 2 + t * width), r1(cy - hump * width * 0.07 - rand() * 6), r1(rx), r1(ry), r1(0.55 + rand() * 0.4)]);
+  }
+  return puffs;
+}
+
+/** Light shafts fanning from (sx, sy) towards the bottom: each is a thin quad [x1, y1, x2, y2, x3, y3, x4, y4]. */
+export function shafts(sx, sy, count, spread, reach = 1100, lean = 0) {
+  const out = [];
+  for (let i = 0; i < count; i += 1) {
+    const a = lean - spread / 2 + (spread * i) / (count - 1);
+    const w = 0.035 + ((i * 37) % 5) * 0.012;
+    const ang = (deg) => [Math.sin((deg * Math.PI) / 180), Math.cos((deg * Math.PI) / 180)];
+    const [ax, ay] = ang(a - w * 57);
+    const [bx, by] = ang(a + w * 57);
+    out.push([r1(sx), r1(sy), r1(sx + ax * reach), r1(sy + ay * reach), r1(sx + bx * reach), r1(sy + by * reach), r1(sx), r1(sy)]);
+  }
+  return out;
+}
+
+/** Seeded motes (fireflies by night, pollen by day): [left %, top %, size px, duration s, delay s, drift px]. */
+export function motes(seed, count) {
+  const rand = rng(seed);
+  return Array.from({ length: count }, () => [r1(rand() * 100), r1(45 + rand() * 50), r1(1.5 + rand() * 2.5), r1(9 + rand() * 9), r1(rand() * -14), r1(14 + rand() * 30)]);
+}
