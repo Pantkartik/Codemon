@@ -174,3 +174,27 @@ none of which I measured.
 | 9 | **Realtime throughput** if item 1 leaves you near the ceiling: shard rooms across processes, throttle awareness (cursor) updates, switch persistence to an append-only update log. | Single core saturates at 450 to 650 edits/s | M to L | Raises the knee beyond about 500 active editors per core |
 
 Suggested order: 1 and 3 first (they decide whether the numbers above even apply), then 2 (biggest visible win), then 5, 4, 6.
+
+## Update: plan item 2 (duplicate Monaco removed from the bundle)
+
+`y-monaco`'s import of Monaco's core API is now aliased to `frontend/src/features/editor/monacoShim.js`, which hands it the classes of
+the Monaco that `@monaco-editor/react` already loads from the CDN (`window.monaco`). Same measurement method as above (local build,
+gzip static server as a CDN stand-in, simulated mobile and desktop throttling):
+
+| | Before | After |
+|---|---|---|
+| Main script | 3,078.8 kB (gzip 821.8 kB) | **525.9 kB (gzip 160.3 kB)** |
+| CSS | 174.0 kB (gzip 32.8 kB) | 99.6 kB (gzip 20.7 kB) |
+| Landing transfer | 898 kB | **244 kB** |
+| Mobile score / LCP / TBT | 65 / 6.5 s / 420 ms | **82 / 3.0 s** / 470 ms (TBT unchanged within run-to-run noise) |
+| Desktop score / LCP | 95 / 1.3 s | **99 / 0.8 s** |
+
+Still open from the plan: the editor and workspace code still ship with the landing page (`App.jsx` is one module), TBT on mobile is
+now dominated by the landing page's own main-thread work (item 6), and fonts are still render-blocking.
+
+Verified in a real browser (Chromium, Monaco served from the local copy of the same version the CDN serves): the editor mounts, typing
+works and `MonacoBinding` attaches, before and after the change identically. Not a regression, but worth knowing: in that two-browser
+run the second user's editor did not show the first user's text and the first user's edits did not appear for the second, even though
+sync traffic flowed and a fresh client joining afterwards did see the first user's text. This happened identically on the old build,
+so it is not caused by this change; it needs its own investigation (possibly the joiner seeding its own `main.js` before the server
+state arrives, `App.jsx` `onSync`), and the headless test may be racing in a way real users do not.
