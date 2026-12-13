@@ -31,11 +31,12 @@ export function useInView({ margin = "0px 0px -12% 0px" } = {}) {
 }
 
 /**
- * Writes a 0..1 value into a CSS variable on the element as the page scrolls. `measure(rect, viewport)` returns the value.
- * One passive listener and one rAF per frame; nothing re-renders. Under reduced motion the variable is pinned to `rest`.
- * `onValue` is optional and gets the same number (used to switch tabs).
+ * Writes a number into a CSS variable on the element as the page scrolls. `measure(rect, viewport)` returns the target.
+ * The written value chases the target with exponential easing, so scroll-linked motion glides instead of stepping with
+ * every wheel notch. Scroll and resize only measure; one rAF loop runs while the value is still settling, then stops.
+ * Under reduced motion the variable is pinned to `rest` and nothing is listened to. `onValue` receives the eased value.
  */
-export function useScrollVar(measure, { name = "--p", rest = 1, onValue } = {}) {
+export function useScrollVar(measure, { name = "--p", rest = 1, onValue, ease = 0.12 } = {}) {
   const ref = useRef(null);
   const measureRef = useRef(measure);
   const onValueRef = useRef(onValue);
@@ -45,20 +46,49 @@ export function useScrollVar(measure, { name = "--p", rest = 1, onValue } = {}) 
     if (!el) return undefined;
     if (globalThis.matchMedia?.(reducedMotionQuery).matches) { el.style.setProperty(name, String(rest)); return undefined; }
     let raf = 0;
-    const update = () => {
+    let target = 0;
+    let value = null;
+    const write = () => { el.style.setProperty(name, value.toFixed(4)); onValueRef.current?.(value); };
+    const tick = () => {
       raf = 0;
-      const r = el.getBoundingClientRect();
-      const v = measureRef.current(r, window.innerHeight);
-      el.style.setProperty(name, v.toFixed(4));
-      onValueRef.current?.(v);
+      value += (target - value) * ease;
+      if (Math.abs(target - value) < 0.0006) value = target; else raf = requestAnimationFrame(tick);
+      write();
     };
-    const schedule = () => { if (!raf) raf = requestAnimationFrame(update); };
-    update();
-    window.addEventListener("scroll", schedule, { passive: true });
-    window.addEventListener("resize", schedule);
-    return () => { window.removeEventListener("scroll", schedule); window.removeEventListener("resize", schedule); if (raf) cancelAnimationFrame(raf); };
-  }, [name, rest]);
+    const measureNow = () => { target = measureRef.current(el.getBoundingClientRect(), window.innerHeight); };
+    const onScroll = () => { measureNow(); if (!raf) raf = requestAnimationFrame(tick); };
+    measureNow(); value = target; write(); // first paint is exact, only later movement is eased
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onScroll);
+    return () => { window.removeEventListener("scroll", onScroll); window.removeEventListener("resize", onScroll); if (raf) cancelAnimationFrame(raf); };
+  }, [name, rest, ease]);
   return ref;
+}
+
+const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
+
+/**
+ * Eased scroll to an element id (nav links). Duration scales with distance, any wheel, touch or key press hands control
+ * back immediately, and under reduced motion it jumps. Returns false when the target does not exist so the browser can handle it.
+ */
+export function smoothScrollTo(id, { offset = 72 } = {}) {
+  const el = id === "top" ? document.documentElement : document.getElementById(id);
+  if (!el) return false;
+  const from = window.scrollY;
+  const to = id === "top" ? 0 : Math.max(0, el.getBoundingClientRect().top + from - offset);
+  if (globalThis.matchMedia?.(reducedMotionQuery).matches || Math.abs(to - from) < 4) { window.scrollTo(0, to); return true; }
+  const duration = Math.min(1400, 450 + Math.abs(to - from) * 0.35);
+  const start = performance.now();
+  let raf = 0;
+  const stop = () => { cancelAnimationFrame(raf); ["wheel", "touchstart", "keydown", "mousedown"].forEach((e) => window.removeEventListener(e, stop)); };
+  const step = (now) => {
+    const t = Math.min(1, (now - start) / duration);
+    window.scrollTo(0, from + (to - from) * easeInOutCubic(t));
+    if (t < 1) raf = requestAnimationFrame(step); else stop();
+  };
+  ["wheel", "touchstart", "keydown", "mousedown"].forEach((e) => window.addEventListener(e, stop, { passive: true }));
+  raf = requestAnimationFrame(step);
+  return true;
 }
 
 /** True once the page has scrolled past `px`. Drives the floating nav pill. */
