@@ -14,6 +14,7 @@ import { buildTree } from "../features/explorer/treeModel";
 import { countFilesUnder, createFile, createFolder, deleteEntry, kindOf, makeContext, remapPath, renameEntry } from "../features/explorer/fileOps";
 import { languageFor } from "../features/explorer/paths";
 import PresenceBar from "../features/presence/PresenceBar";
+import { passkeyError as checkPasskey, splitRooms, saveActiveRoom, clearActiveRoom, loadActiveRoom } from "../features/rooms/roomModel.js";
 import { useRemoteCursorStyles } from "../features/presence/useRemoteCursorStyles";
 import { createActivityTracker } from "../features/presence/activity";
 
@@ -47,6 +48,7 @@ function App() {
   const userIdRef = useRef(null);
   const pendingJoinRef = useRef(null);
   const joinRequestRef = useRef(false);
+  const joiningRoomRef = useRef(null);
   accessTokenRef.current = accessToken;
   
   // Lobby State
@@ -137,6 +139,17 @@ function App() {
         const res = await authFetch('/api/auth/refresh-token', { method: 'POST' });
         const data = await res.json().catch(() => ({}));
         if (!cancelled && res.ok && data.accessToken && data.user) {
+          // A refresh must not drop you out of your room: rejoin it once the socket is up. The server lets the
+          // creator straight in and re-checks everyone else, so nothing is trusted from storage but the room ID.
+          const savedRoom = loadActiveRoom();
+          if (savedRoom) {
+            joiningRoomRef.current = savedRoom;
+            joinRequestRef.current = true;
+            pendingJoinRef.current = { roomId: savedRoom, passkey: "" };
+            setActiveRoomId(savedRoom);
+            setIsJoinPending(true);
+            setJoinStatus("Rejoining your room...");
+          }
           completeAuthentication(data);
         } else if (!cancelled && res.status !== 401) {
           setAuthError(data.message || "Could not restore your session. Please sign in.");
@@ -228,6 +241,7 @@ function App() {
       setAccessToken(null);
       setUsername("");
       setEmail("");
+      clearActiveRoom();
       setView('onboarding');
       setPendingRequests([]);
       setActiveRoomId(null);
@@ -245,6 +259,7 @@ function App() {
   const refreshInFlight = useRef(null);
   const forceSignOut = () => {
     accessTokenRef.current = null;
+    clearActiveRoom();
     setAccessToken(null);
     setView('onboarding');
     setAuthError("Your session expired. Please sign in again.");
@@ -314,14 +329,27 @@ function App() {
       joinRequestRef.current = false;
       setIsJoinPending(false);
       if (res.success) {
+        if (joiningRoomRef.current) saveActiveRoom(joiningRoomRef.current);
         setIsAdmin(res.isAdmin);
         setJoinModalRoom(null);
         setJoinStatus("");
         setView('workspace');
       } else {
+        clearActiveRoom();
         setJoinStatus(res.message);
         setActiveRoomId(null);
       }
+    });
+    // The room's creator took the admin seat back, or the creator deleted the room.
+    s.on('admin-demoted', () => setIsAdmin(false));
+    s.on('room-closed', () => {
+      clearActiveRoom();
+      setActiveRoomId(null);
+      setIsAdmin(false);
+      setPendingRequests([]);
+      setJoinStatus("");
+      setView('lobby');
+      toast.error("This room was deleted by its creator.");
     });
     s.on('join-pending', ({ message }) => setJoinStatus(message));
     s.on('connect', onConnect);
@@ -395,13 +423,9 @@ function App() {
   };
 
   const validatePasskey = (pk) => {
-    const pkRegex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8}$/;
-    if (!pkRegex.test(pk)) {
-      setPasskeyError("Passkey must be exactly 8 characters containing at least 1 uppercase, 1 lowercase, 1 number, and 1 special character.");
-      return false;
-    }
-    setPasskeyError("");
-    return true;
+    const problem = checkPasskey(pk);
+    setPasskeyError(problem);
+    return !problem;
   };
 
   const handleCreateRoom = async (e) => {
@@ -445,6 +469,7 @@ function App() {
 
   const handleJoinRoom = (roomId, passkey = "") => {
     if (joinRequestRef.current) return;
+    joiningRoomRef.current = roomId;
     setActiveRoomId(roomId);
     setJoinStatus("Requesting access...");
     setIsJoinPending(true);
@@ -459,9 +484,31 @@ function App() {
     currentSocket.emit('join-room-req', request);
   };
 
+  const handleDeleteRoom = async (room) => {
+    const ok = await confirm({
+      title: `Delete ${room.id}?`,
+      description: "The room and its files are deleted for everyone. This cannot be undone.",
+      confirmLabel: "Delete room",
+    });
+    if (!ok) return;
+    try {
+      const res = await fetch(`/api/room/${encodeURIComponent(room.id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${accessTokenRef.current}` }
+      });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).message || "Could not delete the room.");
+      toast.success(`Deleted ${room.id}.`);
+    } catch (error) {
+      toast.error(error.message || "Could not delete the room.");
+    }
+    fetchRooms();
+  };
+
   const handleJoinSubmit = (e) => {
     e.preventDefault();
-    handleJoinRoom(joinModalRoom.id, joinPasskey);
+    const roomId = joinModalRoom.id.trim();
+    if (!roomId) { setJoinStatus("Room ID is required."); return; }
+    handleJoinRoom(roomId, joinPasskey);
   };
 
   useEffect(() => {
@@ -737,6 +784,7 @@ function App() {
   const leaveRoom = () => {
     const wasOrgWorkspace = activeRoomId?.startsWith('org:');
     socketRef.current?.emit('leave-room');
+    clearActiveRoom();
     if (providerRef.current) providerRef.current.disconnect();
     if (bindingRef.current) bindingRef.current.destroy();
     setActiveRoomId(null);
@@ -813,6 +861,34 @@ function App() {
       setJoinStatus("");
       setJoinPasskey("");
     };
+    const { mine: myRooms, open: publicRooms } = splitRooms(rooms);
+    const renderRoomCard = (r, i) => (
+      <article key={r.id} className="ui-card ui-room" style={{ "--i": i }}>
+        <div>
+          <div className="ui-room-head">
+            <h3 className="ui-room-name" title={r.id}>{r.id}</h3>
+            <span className="ui-badge" data-tone={r.type === 'public' ? undefined : 'danger'}>
+              {r.type === 'public' ? 'Public' : <><Icon name="lock" size={11} />Private</>}
+            </span>
+          </div>
+          <p className="ui-room-meta">
+            <span className="ui-dot" />
+            {r.usersCount} {r.usersCount === 1 ? 'person' : 'people'} online
+            <span aria-hidden="true">·</span>
+            {r.mine ? 'Created by you' : `By ${r.ownerName}`}
+          </p>
+        </div>
+        <div className="ui-appbar-group" style={{ width: '100%' }}>
+          <Button block onClick={() => {
+            setJoinStatus("");
+            // The creator never needs the passkey or anyone's approval.
+            if (r.type === 'public' || r.mine) handleJoinRoom(r.id);
+            else setJoinModalRoom(r);
+          }}>{r.mine ? 'Open room' : 'Join session'}</Button>
+          {r.mine && <Button variant="ghost" size="icon" aria-label={`Delete ${r.id}`} onClick={() => handleDeleteRoom(r)}><Icon name="trash" /></Button>}
+        </div>
+      </article>
+    );
     return (
       <main className="ui-page">
         <header className="ui-appbar">
@@ -850,38 +926,37 @@ function App() {
                 </div>
               ))}
             </div>
-          ) : roomsLoaded && rooms.length === 0 ? (
-            <div className="ui-card">
-              <EmptyState icon="users" title="No active rooms" action={<Button variant="primary" icon="plus" onClick={() => setShowCreateModal(true)}>Create the first room</Button>}>
-                Rooms are shared editors. Create one and invite teammates, or open an organization workspace.
-              </EmptyState>
-            </div>
           ) : (
-            <div className="ui-room-grid ui-stagger">
-              {rooms.map((r, i) => (
-                <article key={r.id} className="ui-card ui-room" style={{ "--i": i }}>
-                  <div>
-                    <div className="ui-room-head">
-                      <h2 className="ui-room-name" title={r.id}>{r.id}</h2>
-                      <span className="ui-badge" data-tone={r.type === 'public' ? undefined : 'danger'}>
-                        {r.type === 'public' ? 'Public' : <><Icon name="lock" size={11} />Private</>}
-                      </span>
-                    </div>
-                    <p className="ui-room-meta">
-                      <span className="ui-dot" />
-                      {r.usersCount} {r.usersCount === 1 ? 'person' : 'people'} online
-                      <span aria-hidden="true">·</span>
-                      {r.type === 'public' ? 'Up to 20' : 'Admin approval'}
-                    </p>
+            <>
+              <section aria-labelledby="my-rooms-title" className="ui-mb">
+                <h2 id="my-rooms-title" className="ui-section-title">My rooms</h2>
+                {myRooms.length === 0 ? (
+                  <div className="ui-card">
+                    <EmptyState icon="users" title="You have not created a room yet" action={<Button variant="primary" icon="plus" onClick={() => setShowCreateModal(true)}>Create a room</Button>}>
+                      Rooms you create appear here and stay yours, even after you refresh or leave.
+                    </EmptyState>
                   </div>
-                  <Button block onClick={() => {
-                    setJoinStatus("");
-                    if (r.type === 'public') handleJoinRoom(r.id);
-                    else setJoinModalRoom(r);
-                  }}>{r.type === 'public' ? 'Join session' : 'Request access'}</Button>
-                </article>
-              ))}
-            </div>
+                ) : (
+                  <div className="ui-room-grid ui-stagger">{myRooms.map((r, i) => renderRoomCard(r, i))}</div>
+                )}
+              </section>
+
+              <section aria-labelledby="public-rooms-title">
+                <div className="ui-page-head" style={{ marginBottom: 'var(--s-3)' }}>
+                  <h2 id="public-rooms-title" className="ui-section-title" style={{ margin: 0 }}>Public rooms</h2>
+                  <Button size="sm" icon="lock" onClick={() => { setJoinStatus(""); setJoinPasskey(""); setJoinModalRoom({ id: "", type: 'private', manual: true }); }}>Join a private room</Button>
+                </div>
+                {publicRooms.length === 0 ? (
+                  <div className="ui-card">
+                    <EmptyState icon="users" title="No public rooms right now">
+                      Public rooms created by other people show up here.
+                    </EmptyState>
+                  </div>
+                ) : (
+                  <div className="ui-room-grid ui-stagger">{publicRooms.map((r, i) => renderRoomCard(r, i))}</div>
+                )}
+              </section>
+            </>
           )}
         </div>
 
@@ -900,8 +975,8 @@ function App() {
               <option value="private">Private (passkey and admin approval)</option>
             </Field>
             {createRoomType === 'private' && (
-              <Field label="Passkey" inputClassName="font-mono" value={createPasskey} onChange={(e) => setCreatePasskey(e.target.value)} placeholder="e.g. S3cur3!x" autoComplete="off"
-                error={passkeyError || undefined} hint="Exactly 8 characters: one upper, one lower, one number, one symbol." />
+              <Field label="Passkey" inputClassName="font-mono" value={createPasskey} onChange={(e) => setCreatePasskey(e.target.value)} placeholder="Any 8 characters" maxLength={64} autoComplete="off"
+                error={passkeyError || undefined} hint="Exactly 8 characters, your choice. Each passkey can be used by one room only." />
             )}
             <div className="ui-dialog-actions">
               <Button variant="ghost" onClick={closeCreate} disabled={isCreatingRoom}>Cancel</Button>
@@ -913,11 +988,14 @@ function App() {
         <Dialog
           open={Boolean(joinModalRoom)}
           onClose={closeJoin}
-          title={`Join ${joinModalRoom?.id ?? ""}`}
-          description="This is a private room. Enter the passkey, then wait for an admin to approve you."
+          title={joinModalRoom?.manual ? "Join a private room" : `Join ${joinModalRoom?.id ?? ""}`}
+          description="Enter the passkey, then wait for the room's admin to approve you."
         >
           <form onSubmit={handleJoinSubmit}>
-            <Field label="Passkey" type="password" required value={joinPasskey} onChange={(e) => setJoinPasskey(e.target.value)} disabled={isJoinPending} autoFocus autoComplete="off" />
+            {joinModalRoom?.manual && (
+              <Field label="Room ID" value={joinModalRoom.id} onChange={(e) => setJoinModalRoom((m) => ({ ...m, id: e.target.value }))} disabled={isJoinPending} autoFocus autoComplete="off" />
+            )}
+            <Field label="Passkey" type="password" required value={joinPasskey} onChange={(e) => setJoinPasskey(e.target.value)} disabled={isJoinPending} autoFocus={!joinModalRoom?.manual} autoComplete="off" />
             {joinStatus && <Banner tone={isJoinPending ? "warning" : "danger"} className="ui-mb">{joinStatus}</Banner>}
             <div className="ui-dialog-actions">
               <Button variant="ghost" onClick={closeJoin}>Cancel</Button>

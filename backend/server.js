@@ -9,6 +9,12 @@ import cookieParser from "cookie-parser"
 import path from 'path';
 import { fileURLToPath } from 'url';
 import helmet from "helmet"
+import { getJwtSecret } from "./src/auth/tokens.js";
+import { createRoomService } from "./src/rooms/service.js";
+import { createPgRoomRepository } from "./src/rooms/repository.pg.js";
+import { createLiveRooms } from "./src/rooms/live.js";
+import { createRoomRouter } from "./src/rooms/router.js";
+import { createFailureTracker } from "./src/rateLimit.js";
 import authRouter, { requireActiveSession, verifyAccessToken, ensureAuthDatabase, findUserByUsername, authEvents } from "./auth.js";
 import { bindTokenLifetime, watchRevocations } from "./src/socketAuth.js";
 import { requireEmailVerification } from "./src/config.js";
@@ -90,49 +96,27 @@ app.use('/api/orgs', createCollabRouter({ service: collabService, requireAuth: r
 app.use('/api/notifications', createNotificationRouter({ service: collabService, requireAuth: requireOrgApiAuth }))
 app.use('/api/orgs', createOrgRouter({ service: orgService, requireAuth: requireOrgApiAuth }))
 
-// Room Management
-// rooms[roomId] = { type: 'public'|'private', passkey?: string, adminSocketId: string, users: Set<string> }
-const rooms = new Map();
-const passkeyRegex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8}$/;
-
-app.get('/api/rooms', requireActiveSession, (req, res) => {
-    const activeRooms = Array.from(rooms.entries()).map(([id, data]) => ({
-        id,
-        type: data.type,
-        usersCount: data.users.size,
-        hasAdmin: !!data.adminSocketId
-    }));
-    res.json(activeRooms);
-});
-
-app.post('/api/room/create', requireActiveSession, (req, res) => {
-    const { id, type, passkey } = req.body ?? {};
-    const roomId = typeof id === 'string' ? id.trim() : '';
-
-    if (!roomId) {
-        return res.status(400).json({ success: false, message: "Room ID is required" });
-    }
-    if (type !== 'public' && type !== 'private') {
-        return res.status(400).json({ success: false, message: "Room type must be public or private" });
-    }
-    if (rooms.has(roomId)) {
-        return res.status(400).json({ success: false, message: "Room already exists" });
-    }
-    if (type === 'private') {
-        if (!passkeyRegex.test(passkey)) {
-            return res.status(400).json({ success: false, message: "Passkey must be exactly 8 characters containing upper, lower, number, and special character." });
+// Rooms. The record (id, type, creator, hashed passkey) is stored in the database and survives refreshes
+// and restarts; who is online right now is kept in memory (src/rooms/live.js).
+const roomPepper = () => process.env.ROOM_PASSKEY_SECRET || getJwtSecret()
+const roomService = createRoomService({ repo: createPgRoomRepository(), secret: roomPepper })
+const liveRooms = createLiveRooms()
+const joinFailures = createFailureTracker({ windowMs: 15 * 60_000, max: 10 })
+app.use('/api', createRoomRouter({
+    service: roomService,
+    live: liveRooms,
+    requireAuth: requireOrgApiAuth,
+    onDeleted: (roomId) => {
+        for (const socketId of liveRooms.close(roomId)) {
+            const member = io.sockets.sockets.get(socketId)
+            if (!member) continue
+            member.roomId = null
+            member.leave(`sys-${roomId}`)
+            member.emit('room-closed', { roomId })
         }
+        io.emit('rooms-updated')
     }
-    rooms.set(roomId, {
-        type,
-        passkey: type === 'private' ? passkey : null,
-        adminSocketId: null,
-        users: new Set(),
-        members: new Map(),
-        pendingRequests: new Map()
-    });
-    res.json({ success: true });
-});
+}))
 
 // GitHub Push Endpoint
 app.post('/api/github/push', async (req, res) => {
@@ -226,103 +210,84 @@ attachDocumentAuthorization({
     verifyAccessToken,
     isSessionActive,
     orgService,
-    legacyRoomAccess: (user, roomId) => Boolean(rooms.get(roomId)?.members.get(user.userId)?.size)
+    legacyRoomAccess: (user, roomId) => liveRooms.isMember(roomId, user.userId)
 })
+
+const emitPending = (adminSocketId, requests) => {
+    for (const request of requests) io.to(adminSocketId).emit('join-request', request)
+}
 
 function removeSocketFromRoom(socket) {
     const roomId = socket.roomId;
     if (!roomId) return;
-    const room = rooms.get(roomId);
     socket.roomId = null;
-    if (!room) return;
-
-    room.users.delete(socket.id);
-    const memberSockets = room.members.get(socket.data.user.userId);
-    memberSockets?.delete(socket.id);
-    if (memberSockets?.size === 0) room.members.delete(socket.data.user.userId);
-    room.pendingRequests.delete(socket.id);
     socket.leave(`sys-${roomId}`);
-
-    if (room.users.size === 0) {
-        rooms.delete(roomId);
-        return;
-    }
-    if (room.adminSocketId === socket.id) {
-        room.adminSocketId = Array.from(room.users)[0];
-        io.to(room.adminSocketId).emit('admin-promoted');
+    const { promotedSocketId, forwardPending } = liveRooms.leave(roomId, socket.id, socket.data.user.userId);
+    if (promotedSocketId) {
+        io.to(promotedSocketId).emit('admin-promoted');
+        emitPending(promotedSocketId, forwardPending ?? []);
     }
 }
 
 io.on('connection', (socket) => {
-    socket.on('join-room-req', ({ roomId, passkey } = {}) => {
-        if (typeof roomId !== 'string' || !roomId.trim()) {
-            return socket.emit('join-decision', { success: false, message: "Room ID is required" });
-        }
-        roomId = roomId.trim();
-        const room = rooms.get(roomId);
-        if (!room) return socket.emit('join-decision', { success: false, message: "Room not found" });
+    const reply = (payload) => socket.emit('join-decision', payload);
 
-        if (socket.roomId === roomId && room.users.has(socket.id)) {
-            return socket.emit('join-decision', { success: true, isAdmin: room.adminSocketId === socket.id });
-        }
-        if (socket.roomId) removeSocketFromRoom(socket);
+    socket.on('join-room-req', async ({ roomId, passkey } = {}) => {
+        try {
+            if (typeof roomId !== 'string' || !roomId.trim()) return reply({ success: false, message: "Room ID is required" });
+            roomId = roomId.trim();
+            const room = await roomService.getRoom(roomId);
+            if (!room) return reply({ success: false, message: "Room not found" });
 
-        if (room.type === 'public' && room.users.size >= 20) {
-            return socket.emit('join-decision', { success: false, message: "Room is full (max 20)" });
-        }
+            const { userId, username } = socket.data.user;
+            const owner = roomService.isOwner(room, userId);
+            if (socket.roomId === roomId) {
+                return reply({ success: true, isAdmin: liveRooms.join(room, { socketId: socket.id, userId, username }).isAdmin });
+            }
+            if (socket.roomId) removeSocketFromRoom(socket);
 
-        if (room.type === 'private') {
-            if (room.passkey !== passkey) return socket.emit('join-decision', { success: false, message: "Invalid passkey" });
-            
-            // Require Admin approval if an admin exists and it's not the first user
-            if (room.users.size > 0 && room.adminSocketId) {
-                room.pendingRequests.set(socket.id, socket.data.user.username);
-                io.to(room.adminSocketId).emit('join-request', {
-                    socketId: socket.id,
-                    username: socket.data.user.username,
-                    roomId
-                });
+            // The creator never needs the passkey; everyone else gets a limited number of wrong guesses.
+            let passkeyOk = owner || room.type !== 'private';
+            if (!passkeyOk) {
+                const key = `${userId}:${roomId}`;
+                if (joinFailures.blocked(key).blocked) return reply({ success: false, message: "Too many wrong passkeys. Try again later." });
+                passkeyOk = roomService.checkPasskey(room, passkey);
+                if (passkeyOk) joinFailures.reset(key); else joinFailures.fail(key);
+            }
+
+            const result = liveRooms.join(room, { socketId: socket.id, userId, username }, passkeyOk);
+            if (result.status === 'denied') return reply({ success: false, message: result.message });
+            if (result.status === 'pending') {
+                io.to(result.adminSocketId).emit('join-request', result.request);
                 return socket.emit('join-pending', { message: "Waiting for the room admin to approve your request." });
             }
+            socket.join(`sys-${roomId}`);
+            socket.roomId = roomId;
+            if (result.demotedSocketId) io.to(result.demotedSocketId).emit('admin-demoted');
+            if (result.isAdmin) emitPending(socket.id, result.forwardPending ?? []);
+            reply({ success: true, isAdmin: result.isAdmin });
+            io.emit('rooms-updated');
+        } catch (error) {
+            console.error(`join-room-req: ${describeError(error)}`);
+            reply({ success: false, message: "Could not join the room. Try again." });
         }
-
-        // First user or public room -> join directly
-        const isAdmin = room.users.size === 0;
-        finalizeJoin(socket, room, roomId);
-        if (isAdmin) room.adminSocketId = socket.id;
-        socket.emit('join-decision', { success: true, isAdmin });
-        io.emit('rooms-updated');
     });
 
     socket.on('admin-decision', ({ reqSocketId, approved, roomId }) => {
-        const room = rooms.get(roomId);
-        if (!room || socket.id !== room.adminSocketId || !room.pendingRequests.has(reqSocketId)) return;
+        const decided = liveRooms.decide(roomId, socket.id, reqSocketId, Boolean(approved));
+        if (!decided) return;
         const reqSocket = io.sockets.sockets.get(reqSocketId);
-        room.pendingRequests.delete(reqSocketId);
-
-        if (approved) {
-            if (reqSocket) {
-                finalizeJoin(reqSocket, room, roomId);
-                reqSocket.emit('join-decision', { success: true, isAdmin: false });
-                io.emit('rooms-updated');
-            }
-        } else {
-            reqSocket?.emit('join-decision', { success: false, message: "Admin denied your request" });
-        }
+        if (!decided.approved) return reqSocket?.emit('join-decision', { success: false, message: "Admin denied your request" });
+        if (!reqSocket) { liveRooms.leave(roomId, reqSocketId, decided.userId); return; }
+        reqSocket.join(`sys-${roomId}`);
+        reqSocket.roomId = roomId;
+        reqSocket.emit('join-decision', { success: true, isAdmin: false });
+        io.emit('rooms-updated');
     });
 
     socket.on('cancel-join-request', ({ roomId } = {}) => {
-        rooms.get(roomId)?.pendingRequests.delete(socket.id);
+        liveRooms.cancel(roomId, socket.id);
     });
-
-    function finalizeJoin(socket, room, roomId) {
-        socket.join(`sys-${roomId}`); // System room for tracking
-        room.users.add(socket.id);
-        const userId = socket.data.user.userId;
-        if (!room.members.has(userId)) room.members.set(userId, new Set());
-        room.members.get(userId).add(socket.id);
-        socket.roomId = roomId;
-    }
 
     socket.on('leave-room', () => {
         removeSocketFromRoom(socket);
@@ -331,6 +296,7 @@ io.on('connection', (socket) => {
 
     socket.on('disconnect', () => {
         removeSocketFromRoom(socket);
+        liveRooms.cancelEverywhere(socket.id);
         io.emit('rooms-updated');
     });
 });
