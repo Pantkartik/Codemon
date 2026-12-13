@@ -1,7 +1,7 @@
 import { randomInt, timingSafeEqual } from "node:crypto";
 import express from "express";
 import nodemailer from "nodemailer";
-import { getPool, isDatabaseUnavailable, isDatabaseMisconfigured, describeError } from "./src/db/pool.js";
+import { getPool, isDatabaseUnavailable, isDatabaseMisconfigured, describeError, describeUnavailable } from "./src/db/pool.js";
 import * as store from "./src/auth/store.js";
 import { requireEmailVerification } from "./src/config.js";
 import { hashPassword, verifyPassword, verifyAgainstDummy, needsRehash } from "./src/auth/passwords.js";
@@ -176,6 +176,8 @@ async function issueSession(user, res, req) {
     return accessResponse(user, sessionId);
 }
 
+const unavailableMessage = (error) => { const why = describeUnavailable(error); return why ? `The database is unavailable: ${why}.` : "The database is unavailable. Try again shortly." };
+
 function handleAuthError(res, error, message) {
     if (error?.code === "23505") {
         return res.status(409).json({ message: "That username or email is already registered." });
@@ -187,7 +189,7 @@ function handleAuthError(res, error, message) {
     }
     if (isDatabaseUnavailable(error)) {
         console.error(`[auth] ${message} database unavailable: ${describeError(error)}`);
-        return res.status(503).json({ message: "The database is unavailable. Try again shortly." });
+        return res.status(503).json({ message: unavailableMessage(error) });
     }
     if (error?.status === 503 || error?.status === 429) {
         // Our own deliberately worded errors (mail not configured, send failed, rate limits).
