@@ -1,4 +1,5 @@
 import * as Y from "yjs";
+import { deleteFileComments, moveComments } from "../comments/commentModel.js";
 import { ancestorsOf, baseName, isSameOrDescendant, joinPath, MAX_DEPTH, MAX_PATH_LENGTH, parentPath, pathKey, validateName, validatePath } from "./paths.js";
 
 // Structure operations on the shared document. Each one validates, then applies all of its changes in a
@@ -8,6 +9,7 @@ import { ancestorsOf, baseName, isSameOrDescendant, joinPath, MAX_DEPTH, MAX_PAT
 //   files:   Y.Map<path, Y.Text>     file contents (unchanged from earlier builds, so old rooms keep working)
 //   folders: Y.Map<path, true>       explicit folders, so empty folders survive; implied folders still work
 //   history / blame: Y.Map<path, …>  per-file metadata, moved along with the file on rename
+//   comments: Y.Map<id, Comment>     inline code comments (features/comments), re-anchored on rename, dropped on delete
 
 const ok = (path) => ({ ok: true, path });
 const fail = (error) => ({ ok: false, error });
@@ -127,7 +129,9 @@ export function renameEntry(ctx, path, newName) {
 // Trade-off: keystrokes sent to the old Y.Text by someone mid-edit during the move are not carried over.
 function moveFile(ctx, from, to) {
   const text = ctx.files.get(from);
-  ctx.files.set(to, new Y.Text(text ? text.toString() : ""));
+  const moved = new Y.Text(text ? text.toString() : "");
+  ctx.files.set(to, moved);
+  moveComments(ctx.ydoc, from, to, moved);
   ctx.files.delete(from);
   for (const map of [ctx.history, ctx.blame]) {
     if (map.has(from)) { map.set(to, map.get(from)); map.delete(from); }
@@ -140,7 +144,7 @@ export function deleteEntry(ctx, path) {
   ctx.ydoc.transact(() => {
     const doomedFiles = filePaths(ctx).filter((p) => isSameOrDescendant(p, path));
     const doomedFolders = folderPaths(ctx).filter((p) => isSameOrDescendant(p, path));
-    for (const p of doomedFiles) { ctx.files.delete(p); ctx.history.delete(p); ctx.blame.delete(p); }
+    for (const p of doomedFiles) { ctx.files.delete(p); ctx.history.delete(p); ctx.blame.delete(p); deleteFileComments(ctx.ydoc, p); }
     for (const p of doomedFolders) ctx.folders.delete(p);
   });
   return ok(path);
