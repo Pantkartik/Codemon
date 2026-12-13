@@ -5,8 +5,8 @@ import { colorFor } from "../presence/colors";
 import HeroCards from "./HeroCards";
 import Mark from "./Mark";
 import Scene from "./Scene";
-import { enterProgress } from "./motion";
-import { smoothScrollTo, useInView, useScrollVar, useScrolled } from "./hooks";
+import { stickyProgress } from "./motion";
+import { smoothScrollTo, useInView, usePointerVars, useScrollVar, useScrolled } from "./hooks";
 import "./landing.css";
 
 // The sticky product window is the heaviest part of the page; it only loads when its section nears the viewport.
@@ -46,6 +46,32 @@ function Reveal({ as = "div", delay = 0, className = "", children, ...rest }) {
   return <Tag ref={ref} className={`lp-reveal ${className}`} style={{ "--delay": `${delay}ms` }} {...rest}>{children}</Tag>;
 }
 
+/**
+ * Headline text that rises out of a mask one word at a time. `intro` plays on load (hero); otherwise it plays when scrolled into view.
+ * The words are aria-hidden and the element carries the full text, so assistive tech reads one clean heading.
+ */
+function Split({ as = "h2", lines, className = "", intro = false, base = 0, ...rest }) {
+  const Tag = as;
+  const ref = useInView();
+  let n = 0;
+  return (
+    <Tag ref={intro ? undefined : ref} className={`lp-split ${intro ? "lp-split-intro" : ""} ${className}`} aria-label={lines.join(" ")} style={{ "--base": `${base}ms` }} {...rest}>
+      {lines.map((line) => (
+        <span className="lp-line" key={line} aria-hidden="true">
+          {line.split(" ").map((w) => { n += 1; return <span className="lp-w" key={`${w}${n}`}><span style={{ "--i": n }}>{w}&nbsp;</span></span>; })}
+        </span>
+      ))}
+    </Tag>
+  );
+}
+
+/** A card that follows the pointer with a soft spotlight (a transform on a pseudo-element, never layout). */
+function Spot({ as = "div", className = "", children, ...rest }) {
+  const Tag = as;
+  const ref = usePointerVars();
+  return <Tag ref={ref} className={`lp-spot ${className}`} {...rest}>{children}</Tag>;
+}
+
 const go = (id) => (e) => { if (smoothScrollTo(id)) e.preventDefault(); };
 
 function Nav({ onSignIn, onGetStarted }) {
@@ -71,36 +97,39 @@ function Nav({ onSignIn, onGetStarted }) {
 }
 
 function Hero({ onGetStarted, onSignIn }) {
-  // Parallax and fog drift follow scroll through one CSS variable; the layers only translate.
-  const ref = useScrollVar((r, vh) => Math.min(1, Math.max(0, -r.top / vh)), { name: "--s", rest: 0 });
+  // The hero is a pinned stage: the page scrolls through it (--p 0..1) while the scene moves like a camera travelling forward.
+  const ref = useScrollVar((r, vh) => (r.height > vh * 1.3 ? stickyProgress(r.top, r.height, vh) : Math.min(1, Math.max(0, -r.top / r.height))), { name: "--p", rest: 0 });
+  const tilt = usePointerVars();
   return (
     <section className="lp-hero" id="top" ref={ref}>
-      <Scene />
-      <div className="lp-fog" aria-hidden="true"><i className="f1" /><i className="f2" /><i className="f3" /></div>
-      <div className="lp-hero-copy">
-        <p className="lp-eyebrow lp-in" style={{ "--i": 0 }}>Realtime coding for project teams</p>
-        <h1 className="lp-in" style={{ "--i": 1 }}>Write code together, <span>in the same moment</span></h1>
-        <p className="lp-lede lp-in" style={{ "--i": 2 }}>Codemon is a shared editor with live cursors, plus the projects, teams, milestones and bug tracker your group already needs, under one login.</p>
-        <div className="lp-cta lp-in" style={{ "--i": 3 }}>
-          <Button variant="primary" onClick={onGetStarted} className="lp-btn-hero">Start building</Button>
-          <Button onClick={onSignIn} className="lp-btn-glass">Sign in</Button>
+      <div className="lp-hero-stage">
+        <Scene />
+        <div className="lp-hero-copy">
+          <p className="lp-eyebrow lp-in" style={{ "--i": 0 }}>Realtime coding for project teams</p>
+          <Split as="h1" intro base={500} lines={["Write code together,", "in the same moment"]} />
+          <p className="lp-lede lp-in" style={{ "--i": 3 }}>A shared editor with live cursors, plus the projects, teams, milestones and bug tracker your group already needs, under one login.</p>
+          <div className="lp-cta lp-in" style={{ "--i": 4 }}>
+            <Button variant="primary" onClick={onGetStarted} className="lp-btn-hero">Start building</Button>
+            <Button onClick={onSignIn} className="lp-btn-glass">Sign in</Button>
+          </div>
         </div>
+        <div className="lp-hero-visual" ref={tilt}><div className="lp-in" style={{ "--i": 6 }}><HeroCards /></div></div>
+        <div className="lp-hero-fade" aria-hidden="true" />
       </div>
-      <div className="lp-hero-visual lp-in" style={{ "--i": 4 }}><HeroCards /></div>
-      <div className="lp-mist" aria-hidden="true" />
     </section>
   );
 }
 
 function Statement() {
-  const ref = useScrollVar((r, vh) => enterProgress(r.top, r.height, vh, 0.2), { name: "--p", rest: 1 });
+  const ref = useScrollVar((r, vh) => stickyProgress(r.top, r.height, vh), { name: "--p", rest: 1 });
   return (
-    <section className="lp-statement" ref={ref} style={{ "--n": STATEMENT.length }}>
-      <Reveal className="lp-note"><Icon name="info" size={14} /> A note to project teams</Reveal>
-      <Reveal as="h2" className="lp-statement-title">Projects need one shared place, not five tabs</Reveal>
-      <p className="lp-statement-body" aria-label={STATEMENT.join(" ")}>
-        {STATEMENT.map((w, i) => (<span key={i} aria-hidden="true" style={{ "--i": i }}>{w} </span>))}
-      </p>
+    <section className="lp-statement" ref={ref} style={{ "--n": STATEMENT.length }} aria-labelledby="lp-state-title">
+      <div className="lp-statement-pin">
+        <Reveal className="lp-note"><Icon name="info" size={14} /> A note to project teams</Reveal>
+        <h2 id="lp-state-title" className="lp-statement-body" aria-label={STATEMENT.join(" ")}>
+          {STATEMENT.map((w, i) => (<span key={i} aria-hidden="true" style={{ "--i": i }}>{w} </span>))}
+        </h2>
+      </div>
     </section>
   );
 }
@@ -112,13 +141,20 @@ function Constellation() {
       <Scene variant="lake" />
       <div className="lp-world-head">
         <Reveal className="lp-note light">How it fits together</Reveal>
-        <Reveal as="h2" id="lp-world-title">Everything your team touches, around one editor</Reveal>
+        <Split id="lp-world-title" lines={["Everything your team touches,", "around one editor"]} />
       </div>
       <div className="lp-constellation" ref={ref}>
-        <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">
-          {NODES.map((n, i) => (
-            <path key={n.label} className="lp-line" style={{ "--i": i }} vectorEffect="non-scaling-stroke" d={`M${n.x} ${n.y} C${n.x} 80 50 70 50 90`} />
-          ))}
+        <svg viewBox="0 0 1000 500" aria-hidden="true" focusable="false">
+          {NODES.map((n, i) => {
+            const x = n.x * 10; const y = n.y * 5;
+            const d = `M${x} ${y} C${x} 400 500 340 500 450`;
+            return (
+              <g key={n.label} style={{ "--i": i }}>
+                <path className="lp-line" pathLength="1" d={d} />
+                <path className="lp-pulse" pathLength="1" d={d} />
+              </g>
+            );
+          })}
         </svg>
         <ul>
           {NODES.map((n, i) => (
@@ -180,14 +216,16 @@ function Features() {
   return (
     <section className="lp-section" id="features" aria-labelledby="lp-feat-title">
       <Reveal className="lp-note"><Icon name="check" size={14} /> What is inside</Reveal>
-      <Reveal as="h2" id="lp-feat-title" className="lp-h2">How teams stay in sync</Reveal>
+      <Split id="lp-feat-title" className="lp-h2" lines={["How teams stay in sync"]} />
       <div className="lp-grid">
         {FEATURES.map((f, i) => (
-          <Reveal key={f.title} as="article" delay={(i % 3) * 70} className={`lp-feature ${f.span === "wide" ? "wide" : ""}`}>
-            <span className="lp-ico"><Icon name={f.icon} size={18} /></span>
-            <h3>{f.title}</h3>
-            <p>{f.body}</p>
-            <FeatureVisual kind={f.visual} />
+          <Reveal key={f.title} delay={(i % 3) * 80} className={`lp-cell ${f.span === "wide" ? "wide" : ""}`}>
+            <Spot as="article" className="lp-feature">
+              <span className="lp-ico"><Icon name={f.icon} size={18} /></span>
+              <h3>{f.title}</h3>
+              <p>{f.body}</p>
+              <FeatureVisual kind={f.visual} />
+            </Spot>
           </Reveal>
         ))}
       </div>
@@ -210,7 +248,7 @@ function Workspace() {
     <section className="lp-workspace" id="workspace" aria-labelledby="lp-ws-title">
       <div className="lp-workspace-head">
         <Reveal className="lp-note"><Icon name="folder-open" size={14} /> One workspace</Reveal>
-        <Reveal as="h2" id="lp-ws-title" className="lp-h2">From first keystroke to shipped milestone</Reveal>
+        <Split id="lp-ws-title" className="lp-h2" lines={["From first keystroke", "to shipped milestone"]} />
         <Reveal as="p" className="lp-sub">Scroll to move through the editor, projects, bugs and timeline. Sample data shown.</Reveal>
       </div>
       <div ref={ref} className="lp-showcase-slot">
@@ -226,13 +264,15 @@ function Security() {
   return (
     <section className="lp-section" id="security" aria-labelledby="lp-sec-title">
       <Reveal className="lp-note"><Icon name="lock" size={14} /> Built with care</Reveal>
-      <Reveal as="h2" id="lp-sec-title" className="lp-h2">Access that follows the rules you set</Reveal>
+      <Split id="lp-sec-title" className="lp-h2" lines={["Access that follows", "the rules you set"]} />
       <ul className="lp-sec-grid">
         {SECURITY.map((s, i) => (
-          <Reveal key={s.title} as="li" delay={i * 70} className="lp-sec">
-            <span className="lp-ico"><Icon name={s.icon} size={18} /></span>
-            <h3>{s.title}</h3>
-            <p>{s.body}</p>
+          <Reveal key={s.title} as="li" delay={i * 80} className="lp-cell">
+            <Spot className="lp-sec">
+              <span className="lp-ico"><Icon name={s.icon} size={18} /></span>
+              <h3>{s.title}</h3>
+              <p>{s.body}</p>
+            </Spot>
           </Reveal>
         ))}
       </ul>
@@ -245,7 +285,7 @@ function Closing({ onGetStarted, onSignIn }) {
     <section className="lp-closing" aria-labelledby="lp-close-title">
       <Scene variant="closing" />
       <div className="lp-closing-copy">
-        <Reveal as="h2" id="lp-close-title">Bring your team into the same file</Reveal>
+        <Split id="lp-close-title" lines={["Bring your team", "into the same file"]} />
         <Reveal as="p" delay={80}>Create an account, make an organization, and share the invite link.</Reveal>
         <Reveal className="lp-cta" delay={160}>
           <Button variant="primary" onClick={onGetStarted} className="lp-btn-hero">Create your account</Button>

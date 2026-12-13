@@ -36,14 +36,14 @@ export function useInView({ margin = "0px 0px -12% 0px" } = {}) {
  * every wheel notch. Scroll and resize only measure; one rAF loop runs while the value is still settling, then stops.
  * Under reduced motion the variable is pinned to `rest` and nothing is listened to. `onValue` receives the eased value.
  */
-export function useScrollVar(measure, { name = "--p", rest = 1, onValue, ease = 0.12 } = {}) {
+export function useScrollVar(measure, { name = "--p", rest = 1, onValue, ease = 0.12, disabled = false } = {}) {
   const ref = useRef(null);
   const measureRef = useRef(measure);
   const onValueRef = useRef(onValue);
   useEffect(() => { measureRef.current = measure; onValueRef.current = onValue; });
   useEffect(() => {
     const el = ref.current;
-    if (!el) return undefined;
+    if (!el || disabled) return undefined;
     if (globalThis.matchMedia?.(reducedMotionQuery).matches) { el.style.setProperty(name, String(rest)); return undefined; }
     let raf = 0;
     let target = 0;
@@ -61,7 +61,7 @@ export function useScrollVar(measure, { name = "--p", rest = 1, onValue, ease = 
     window.addEventListener("scroll", onScroll, { passive: true });
     window.addEventListener("resize", onScroll);
     return () => { window.removeEventListener("scroll", onScroll); window.removeEventListener("resize", onScroll); if (raf) cancelAnimationFrame(raf); };
-  }, [name, rest, ease]);
+  }, [name, rest, ease, disabled]);
   return ref;
 }
 
@@ -101,4 +101,45 @@ export function useScrolled(px = 24) {
     return () => window.removeEventListener("scroll", on);
   }, [px]);
   return scrolled;
+}
+
+/**
+ * Pointer-following custom properties for hover effects: --mx/--my in px inside the element, --rx/--ry in -1..1 from its centre.
+ * Only on fine pointers without reduced motion; the writes are throttled to one per frame and only ever feed transforms.
+ */
+export function usePointerVars() {
+  const ref = useRef(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || !globalThis.matchMedia?.("(hover: hover) and (pointer: fine)").matches || globalThis.matchMedia?.(reducedMotionQuery).matches) return undefined;
+    let raf = 0;
+    let e0 = null;
+    const apply = () => {
+      raf = 0;
+      const r = el.getBoundingClientRect();
+      el.style.setProperty("--mx", `${e0.clientX - r.left}px`);
+      el.style.setProperty("--my", `${e0.clientY - r.top}px`);
+      el.style.setProperty("--rx", String(((e0.clientX - r.left) / r.width - 0.5) * 2));
+      el.style.setProperty("--ry", String(((e0.clientY - r.top) / r.height - 0.5) * 2));
+    };
+    const move = (e) => { e0 = e; if (!raf) raf = requestAnimationFrame(apply); };
+    const leave = () => { el.style.setProperty("--rx", "0"); el.style.setProperty("--ry", "0"); };
+    el.addEventListener("pointermove", move, { passive: true });
+    el.addEventListener("pointerleave", leave);
+    return () => { el.removeEventListener("pointermove", move); el.removeEventListener("pointerleave", leave); if (raf) cancelAnimationFrame(raf); };
+  }, []);
+  return ref;
+}
+
+/** True below the given width. Used where a vector scene needs a different crop (framing the moon and beacons on phones). */
+export function useNarrow(query = "(max-width: 720px)") {
+  const [narrow, setNarrow] = useState(() => globalThis.matchMedia?.(query).matches ?? false);
+  useEffect(() => {
+    const mq = globalThis.matchMedia?.(query);
+    if (!mq) return undefined;
+    const on = () => setNarrow(mq.matches);
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, [query]);
+  return narrow;
 }
