@@ -14,6 +14,8 @@ const Showcase = lazy(() => import("./Showcase"));
 
 const STATEMENT = "Group projects run on a chat, a spreadsheet and a separate editor. Codemon puts the code, the people and the progress in one shared place.".split(" ");
 
+const HILITE = new Set(STATEMENT.map((w, i) => (/^Codemon$/.test(w) ? i : -1)).filter((i) => i >= 0).concat(STATEMENT.length - 3, STATEMENT.length - 2, STATEMENT.length - 1));
+
 const NODES = [
   { label: "Rooms", icon: "users", x: 10, y: 60 },
   { label: "Projects", icon: "folder", x: 25, y: 38 },
@@ -24,20 +26,20 @@ const NODES = [
 ];
 
 const FEATURES = [
-  { icon: "users", title: "Edit together, live", body: "A shared Monaco editor on a Yjs document. Concurrent edits merge, and every collaborator keeps a colour and a caret label.", span: "wide", visual: "carets" },
-  { icon: "building", title: "Roles you can reason about", body: "Owner, admin and member, with one permission table. You can only act on someone of lower rank.", visual: "roles" },
-  { icon: "folder", title: "Projects, teams, milestones", body: "Assign teams to projects, give project roles, and watch checklist progress computed from the tasks, not typed in.", visual: "bars" },
-  { icon: "alert", title: "A bug workflow with owners", body: "Testers file, people discuss with @mentions, a resolver asks to close, and a lead approves.", span: "wide", visual: "steps" },
-  { icon: "history", title: "A timeline of what changed", body: "Filter a project's history by who, what and when, alongside the milestone schedule.", visual: "timeline" },
-  { icon: "lock", title: "Invite by link or code", body: "Expiring, use-limited invite links, or an organization code that admins can rotate.", visual: "invite" },
-  { icon: "comment", title: "Notifications that find you", body: "@mentions and in-app notifications bring the right person to the right bug.", visual: "notify" },
+  { hue: 262, icon: "users", title: "Edit together, live", body: "A shared Monaco editor on a Yjs document. Concurrent edits merge, and every collaborator keeps a colour and a caret label.", span: "wide", visual: "carets" },
+  { hue: 200, icon: "building", title: "Roles you can reason about", body: "Owner, admin and member, with one permission table. You can only act on someone of lower rank.", visual: "roles" },
+  { hue: 152, icon: "folder", title: "Projects, teams, milestones", body: "Assign teams to projects, give project roles, and watch checklist progress computed from the tasks, not typed in.", visual: "bars" },
+  { hue: 28, icon: "alert", title: "A bug workflow with owners", body: "Testers file, people discuss with @mentions, a resolver asks to close, and a lead approves.", span: "wide", visual: "steps" },
+  { hue: 330, icon: "history", title: "A timeline of what changed", body: "Filter a project's history by who, what and when, alongside the milestone schedule.", visual: "timeline" },
+  { hue: 48, icon: "lock", title: "Invite by link or code", body: "Expiring, use-limited invite links, or an organization code that admins can rotate.", visual: "invite" },
+  { hue: 176, icon: "comment", title: "Notifications that find you", body: "@mentions and in-app notifications bring the right person to the right bug.", visual: "notify" },
 ];
 
 const SECURITY = [
-  { icon: "lock", title: "Argon2id passwords", body: "Memory-hard hashing, with hashes upgraded on the next sign-in." },
-  { icon: "info", title: "Email one-time codes", body: "Verify an account with a 6-digit code before first use." },
-  { icon: "refresh", title: "Per-tab rotating sessions", body: "HttpOnly, SameSite=Strict cookies, so one tab cannot overwrite another." },
-  { icon: "users", title: "Access checked per document", body: "Removing a member disconnects their live sockets straight away." },
+  { hue: 262, icon: "lock", title: "Argon2id passwords", body: "Memory-hard hashing, with hashes upgraded on the next sign-in." },
+  { hue: 200, icon: "info", title: "Email one-time codes", body: "Verify an account with a 6-digit code before first use." },
+  { hue: 152, icon: "refresh", title: "Per-tab rotating sessions", body: "HttpOnly, SameSite=Strict cookies, so one tab cannot overwrite another." },
+  { hue: 28, icon: "users", title: "Access checked per document", body: "Removing a member disconnects their live sockets straight away." },
 ];
 
 function Reveal({ as = "div", delay = 0, className = "", children, ...rest }) {
@@ -74,17 +76,36 @@ function Spot({ as = "div", className = "", children, ...rest }) {
 
 const go = (id) => (e) => { if (smoothScrollTo(id)) e.preventDefault(); };
 
+const SPY = ["collaboration", "features", "workspace", "security"];
+
+/** Marks the nav link of the section crossing the middle of the viewport. */
+function useScrollSpy() {
+  const [id, setId] = useState(null);
+  useEffect(() => {
+    if (typeof IntersectionObserver === "undefined") return undefined;
+    const seen = new Set();
+    const io = new IntersectionObserver((entries) => {
+      entries.forEach((e) => (e.isIntersecting ? seen.add(e.target.id) : seen.delete(e.target.id)));
+      setId(SPY.find((s) => seen.has(s)) ?? null);
+    }, { rootMargin: "-45% 0px -50% 0px" });
+    SPY.forEach((s) => { const el = document.getElementById(s); if (el) io.observe(el); });
+    return () => io.disconnect();
+  }, []);
+  return id;
+}
+
 function Nav({ onSignIn, onGetStarted }) {
   const scrolled = useScrolled(40);
+  const active = useScrollSpy();
   return (
     <header className="lp-nav" data-scrolled={scrolled || undefined}>
       <div className="lp-nav-inner">
         <a className="ui-brand" href="#top" aria-label="Codemon home" onClick={go("top")}><Mark /> codemon</a>
         <nav aria-label="Sections" className="lp-nav-links">
-          <a href="#collaboration" onClick={go("collaboration")}>Collaboration</a>
-          <a href="#features" onClick={go("features")}>Features</a>
-          <a href="#workspace" onClick={go("workspace")}>Workspace</a>
-          <a href="#security" onClick={go("security")}>Security</a>
+          <a href="#collaboration" onClick={go("collaboration")} aria-current={active === "collaboration" ? "true" : undefined}>Collaboration</a>
+          <a href="#features" onClick={go("features")} aria-current={active === "features" ? "true" : undefined}>Features</a>
+          <a href="#workspace" onClick={go("workspace")} aria-current={active === "workspace" ? "true" : undefined}>Workspace</a>
+          <a href="#security" onClick={go("security")} aria-current={active === "security" ? "true" : undefined}>Security</a>
         </nav>
         <div className="lp-nav-actions">
           <ThemeToggle />
@@ -125,9 +146,10 @@ function Statement() {
   return (
     <section className="lp-statement" ref={ref} style={{ "--n": STATEMENT.length }} aria-labelledby="lp-state-title">
       <div className="lp-statement-pin">
+        <div className="lp-aurora" aria-hidden="true"><i /><i /><i /></div>
         <Reveal className="lp-note"><Icon name="info" size={14} /> A note to project teams</Reveal>
         <h2 id="lp-state-title" className="lp-statement-body" aria-label={STATEMENT.join(" ")}>
-          {STATEMENT.map((w, i) => (<span key={i} aria-hidden="true" style={{ "--i": i }}>{w} </span>))}
+          {STATEMENT.map((w, i) => (<span key={i} aria-hidden="true" className={HILITE.has(i) ? "hl" : undefined} style={{ "--i": i }}>{w} </span>))}
         </h2>
       </div>
     </section>
@@ -220,7 +242,7 @@ function Features() {
       <div className="lp-grid">
         {FEATURES.map((f, i) => (
           <Reveal key={f.title} delay={(i % 3) * 80} className={`lp-cell ${f.span === "wide" ? "wide" : ""}`}>
-            <Spot as="article" className="lp-feature">
+            <Spot as="article" className="lp-feature" style={{ "--h": f.hue }}>
               <span className="lp-ico"><Icon name={f.icon} size={18} /></span>
               <h3>{f.title}</h3>
               <p>{f.body}</p>
@@ -260,22 +282,47 @@ function Workspace() {
   );
 }
 
+function ShieldArt() {
+  return (
+    <svg className="lp-shield" viewBox="0 0 240 280" aria-hidden="true" focusable="false">
+      <defs>
+        <linearGradient id="lp-sh-g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="var(--accent)" stopOpacity="0.9" /><stop offset="1" stopColor="#c46bd8" stopOpacity="0.75" /></linearGradient>
+        <radialGradient id="lp-sh-r" cx="50%" cy="38%" r="60%"><stop offset="0" stopColor="var(--accent)" stopOpacity="0.28" /><stop offset="1" stopColor="var(--accent)" stopOpacity="0" /></radialGradient>
+      </defs>
+      <circle cx="120" cy="130" r="120" fill="url(#lp-sh-r)" />
+      <g className="lp-orbit"><circle cx="120" cy="130" r="108" fill="none" stroke="var(--line-strong)" strokeDasharray="2 7" /><circle cx="228" cy="130" r="4.5" fill="#7ee2a8" /></g>
+      <g className="lp-orbit lp-orbit-b"><circle cx="120" cy="130" r="84" fill="none" stroke="var(--line)" /><circle cx="36" cy="130" r="3.5" fill="var(--accent)" /></g>
+      <path className="lp-shield-body" d="M120 34 190 60v62c0 44-30 76-70 96-40-20-70-52-70-96V60z" fill="var(--surface)" stroke="url(#lp-sh-g)" strokeWidth="2.5" strokeLinejoin="round" />
+      <path d="M120 50 174 70v52c0 34-22 60-54 78-32-18-54-44-54-78V70z" fill="url(#lp-sh-g)" opacity="0.14" />
+      <rect x="96" y="112" width="48" height="38" rx="9" fill="url(#lp-sh-g)" />
+      <path className="lp-shackle" d="M104 112v-11a16 16 0 0 1 32 0v11" fill="none" stroke="url(#lp-sh-g)" strokeWidth="6" strokeLinecap="round" />
+      <circle cx="120" cy="128" r="5" fill="var(--surface)" /><rect x="118" y="130" width="4" height="12" rx="2" fill="var(--surface)" />
+    </svg>
+  );
+}
+
 function Security() {
   return (
     <section className="lp-section" id="security" aria-labelledby="lp-sec-title">
-      <Reveal className="lp-note"><Icon name="lock" size={14} /> Built with care</Reveal>
-      <Split id="lp-sec-title" className="lp-h2" lines={["Access that follows", "the rules you set"]} />
-      <ul className="lp-sec-grid">
-        {SECURITY.map((s, i) => (
-          <Reveal key={s.title} as="li" delay={i * 80} className="lp-cell">
-            <Spot className="lp-sec">
-              <span className="lp-ico"><Icon name={s.icon} size={18} /></span>
-              <h3>{s.title}</h3>
-              <p>{s.body}</p>
-            </Spot>
-          </Reveal>
-        ))}
-      </ul>
+      <div className="lp-sec-wrap">
+        <div className="lp-sec-intro">
+          <Reveal className="lp-note"><Icon name="lock" size={14} /> Built with care</Reveal>
+          <Split id="lp-sec-title" className="lp-h2" lines={["Access that follows", "the rules you set"]} />
+          <Reveal as="p" className="lp-sub" delay={120}>Sign-in, sessions and document access are checked on the server, not just hidden in the interface.</Reveal>
+          <Reveal delay={200}><ShieldArt /></Reveal>
+        </div>
+        <ul className="lp-sec-grid">
+          {SECURITY.map((s, i) => (
+            <Reveal key={s.title} as="li" delay={i * 80} className="lp-cell">
+              <Spot className="lp-sec" style={{ "--h": s.hue }}>
+                <span className="lp-ico"><Icon name={s.icon} size={18} /></span>
+                <h3>{s.title}</h3>
+                <p>{s.body}</p>
+              </Spot>
+            </Reveal>
+          ))}
+        </ul>
+      </div>
     </section>
   );
 }
@@ -290,6 +337,10 @@ function Closing({ onGetStarted, onSignIn }) {
         <Reveal className="lp-cta" delay={160}>
           <Button variant="primary" onClick={onGetStarted} className="lp-btn-hero">Create your account</Button>
           <Button onClick={onSignIn} className="lp-btn-glass">Sign in</Button>
+        </Reveal>
+        <Reveal className="lp-presence" delay={240}>
+          <span className="lp-avatars" aria-hidden="true">{["asha", "rohan", "meera", "dev"].map((w) => <i key={w} style={{ background: colorFor(w) }}>{w[0].toUpperCase()}</i>)}</span>
+          <span>Asha, Rohan and 2 others are editing <code>session.js</code></span>
         </Reveal>
       </div>
     </section>
@@ -311,8 +362,26 @@ export default function Landing({ onSignIn, onGetStarted }) {
         <Closing onGetStarted={onGetStarted} onSignIn={onSignIn} />
       </main>
       <footer className="lp-footer">
-        <span className="ui-brand"><Mark /> codemon</span>
-        <span>A realtime collaborative workspace for student and faculty teams.</span>
+        <div className="lp-footer-grid">
+          <div className="lp-footer-brand">
+            <span className="ui-brand"><Mark /> codemon</span>
+            <p>A realtime collaborative workspace for student and faculty project teams.</p>
+          </div>
+          <nav aria-label="Product">
+            <h4>Product</h4>
+            <a href="#collaboration" onClick={go("collaboration")}>Collaboration</a>
+            <a href="#features" onClick={go("features")}>Features</a>
+            <a href="#workspace" onClick={go("workspace")}>Workspace</a>
+            <a href="#security" onClick={go("security")}>Security</a>
+          </nav>
+          <nav aria-label="Account">
+            <h4>Account</h4>
+            <button type="button" onClick={onSignIn}>Sign in</button>
+            <button type="button" onClick={onGetStarted}>Create account</button>
+            <a href="https://github.com/Pantkartik/Codemon" target="_blank" rel="noreferrer noopener">Source on GitHub</a>
+          </nav>
+        </div>
+        <div className="lp-footer-base"><span>Built for learning and project work.</span><a href="#top" onClick={go("top")}>Back to top ↑</a></div>
       </footer>
     </div>
   );
