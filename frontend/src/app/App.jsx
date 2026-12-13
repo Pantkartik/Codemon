@@ -1,4 +1,5 @@
 import { authFetch, claimTabId } from '../features/auth/tabSession.js';
+import { authFailureMessage } from '../features/auth/authErrors.js';
 import "./App.css";
 import Editor from "@monaco-editor/react";
 import { MonacoBinding } from "y-monaco";
@@ -191,7 +192,7 @@ function App() {
         body: JSON.stringify(body)
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.message || "Authentication failed.");
+      if (!res.ok) throw new Error(authFailureMessage(res.status, data));
       // Email verification disabled on the server: the response already carries a session.
       if (data.accessToken && data.user) return completeAuthentication(data);
       setPendingOtpEmail(data.email);
