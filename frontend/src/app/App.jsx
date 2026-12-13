@@ -8,6 +8,7 @@ import { SocketIOProvider } from "y-socket.io";
 import { io } from "socket.io-client";
 import OrgsView from "../features/orgs/OrgsView";
 import AuthScreen from "../features/auth/AuthScreen";
+import Landing from "../features/landing/Landing";
 import { Banner, Button, Dialog, EmptyState, ErrorBoundary, Field, Icon, Skeleton, ThemeToggle, Toasts, toast, useConfirm, useTheme } from "../ui";
 import Explorer from "../features/explorer/Explorer";
 import { buildTree } from "../features/explorer/treeModel";
@@ -29,6 +30,8 @@ const INVITE_PATH = /^\/join\/([\w-]{20,128})$/;
 function App() {
   const [view, setView] = useState('onboarding'); 
   const [authReady, setAuthReady] = useState(false);
+  // Signed-out visitors see the landing page first; an invite link goes straight to sign-in.
+  const [showLanding, setShowLanding] = useState(() => !INVITE_PATH.test(window.location.pathname));
   const [authMode, setAuthMode] = useState('login');
   const [authStep, setAuthStep] = useState('credentials');
   const [authIdentifier, setAuthIdentifier] = useState("");
@@ -831,10 +834,20 @@ function App() {
     );
   }
 
+  if (view === 'onboarding' && showLanding) {
+    return (
+      <Landing
+        onSignIn={() => { setAuthMode('login'); setShowLanding(false); window.scrollTo(0, 0); }}
+        onGetStarted={() => { setAuthMode('register'); setShowLanding(false); window.scrollTo(0, 0); }}
+      />
+    );
+  }
+
   if (view === 'onboarding') {
     return (
       <>
         <AuthScreen
+          onHome={() => setShowLanding(true)}
           mode={authMode}
           onModeChange={(m) => { setAuthMode(m); setAuthError(""); setAuthMessage(""); }}
           step={authStep}
