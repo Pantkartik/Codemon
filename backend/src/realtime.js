@@ -58,6 +58,7 @@ export function attachDocumentAuthorization({ ySocketIO, verifyAccessToken, isSe
 export function enforceAwarenessIdentity(ySocketIO) {
     ySocketIO.on("document-loaded", (doc) => {
         const owned = new Map(); // socket -> Set<clientId>
+        const owner = new Map(); // clientId -> { socket, name }: first socket to introduce an id owns it
         doc.awareness.on("change", ({ added, updated }, origin) => {
             const socket = origin;
             const username = socket?.data?.user?.username;
@@ -68,12 +69,22 @@ export function enforceAwarenessIdentity(ySocketIO) {
                 owned.set(socket, ids);
                 socket.once("disconnect", () => {
                     owned.delete(socket);
+                    for (const id of ids) if (owner.get(id)?.socket === socket) owner.delete(id);
                     removeAwarenessStates(doc.awareness, [...ids], null);
                 });
             }
             for (const id of [...added, ...updated]) {
                 const state = doc.awareness.getStates().get(id);
                 if (!state) continue;
+                // A client that relays what it heard about someone else (the stock provider echoes every
+                // awareness update, and same-browser tabs share a BroadcastChannel) must not relabel that
+                // person's caret with its own name.
+                const claim = owner.get(id);
+                if (claim && claim.socket !== socket) {
+                    state.user = { name: claim.name };
+                    continue;
+                }
+                owner.set(id, { socket, name: username });
                 ids.add(id);
                 state.user = { name: username };
             }

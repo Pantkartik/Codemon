@@ -16,6 +16,11 @@ import { languageFor } from "../features/explorer/paths";
 import PresenceBar from "../features/presence/PresenceBar";
 import { passkeyError as checkPasskey, splitRooms, saveActiveRoom, clearActiveRoom, loadActiveRoom } from "../features/rooms/roomModel.js";
 import { useRemoteCursorStyles } from "../features/presence/useRemoteCursorStyles";
+import { guardAwarenessRelay } from "../features/presence/relayGuard";
+import { createCommentsController } from "../features/comments/commentsController";
+import { loadCommentColor, recolorAuthor, saveCommentColor } from "../features/comments/commentModel";
+import CommentColorPicker from "../features/comments/CommentColorPicker";
+import { blameFlagText } from "../features/presence/blameFlag";
 import { createActivityTracker } from "../features/presence/activity";
 
 const INVITE_PATH = /^\/join\/([\w-]{20,128})$/;
@@ -100,7 +105,9 @@ function App() {
   const editorRef = useRef(null);
   const bindingRef = useRef(null);
   const providerRef = useRef(null);
-  const decorationsRef = useRef([]);
+  const monacoRef = useRef(null);
+  const commentsRef = useRef(null);
+  const [commentColor, setCommentColor] = useState(() => loadCommentColor(typeof localStorage === "undefined" ? null : localStorage, ""));
   const activeLineDecorationRef = useRef([]);
   const typingTimerRef = useRef(null);
 
@@ -519,6 +526,7 @@ function App() {
       autoConnect: true,
       auth: { token: accessTokenRef.current, roomId: activeRoomId }
     });
+    guardAwarenessRelay(provider);
     providerRef.current = provider;
     // Same rule as the main socket: reconnect with a fresh token after a server-initiated disconnect.
     provider.socket.on('disconnect', (reason) => {
@@ -590,21 +598,28 @@ function App() {
   // Editor listeners are registered once on mount, so they read the current file, room document and user
   // through this ref instead of the values captured when the editor first rendered.
   const live = useRef({});
-  useEffect(() => { live.current = { activeFile, yHistory, yBlame, yFiles, username }; });
+  useEffect(() => { live.current = { activeFile, yHistory, yBlame, yFiles, username, ydoc, commentColor }; });
+  // The comment colour is a per-user setting: load it when we learn who is signed in, and refresh comment labels when the open file changes.
+  useEffect(() => { if (username) setCommentColor(loadCommentColor(localStorage, username)); }, [username]);
+  useEffect(() => { commentsRef.current?.refresh(); }, [activeFile, ydoc]);
+  const changeCommentColor = (color) => {
+    setCommentColor(color);
+    saveCommentColor(localStorage, username, color);
+    recolorAuthor(ydoc, username, color);
+  };
 
   const updateActiveLineBlame = (editor, lineNum) => {
     const { activeFile: file, yBlame: blame } = live.current;
     const blameData = (file && blame?.get(file)) || {};
-    const info = blameData[lineNum];
-    
-    if (info) {
-      const timeStr = new Date(info.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const content = blameFlagText(blameData[lineNum], live.current.username);
+
+    if (content) {
       activeLineDecorationRef.current = editor.deltaDecorations(activeLineDecorationRef.current, [{
-        range: new editor.monaco.Range(lineNum, 1, lineNum, 1),
+        range: new monacoRef.current.Range(lineNum, 1, lineNum, 1),
         options: {
           isWholeLine: false,
           after: {
-            content: `    // 🧑‍💻 ${info.author} • ${timeStr}`,
+            content,
             inlineClassName: 'active-blame-flag'
           }
         }
@@ -616,7 +631,16 @@ function App() {
 
   const handleEditorMount = (editor, monaco) => {
     editorRef.current = editor;
+    monacoRef.current = monaco;
     setEditorInstance(editor);
+    commentsRef.current?.dispose();
+    commentsRef.current = createCommentsController({
+      editor,
+      monaco,
+      ctx: () => ({ ydoc: live.current.ydoc, file: live.current.activeFile, user: live.current.username, color: live.current.commentColor }),
+      notify: (message) => toast.error(message),
+    });
+    editor.onDidDispose(() => { commentsRef.current?.dispose(); commentsRef.current = null; });
 
     // Tell peers when this user is typing or just moving, so labels show only while active.
     // The name itself is stamped by the server from the access token, not sent by us.
@@ -1022,6 +1046,7 @@ function App() {
           <Button size="sm" icon="search" aria-pressed={showSearch} variant={showSearch ? "primary" : "default"} onClick={() => setShowSearch(!showSearch)}><span className="ui-hide-sm">Search</span></Button>
           <Button size="sm" icon="history" aria-pressed={showHistory} variant={showHistory ? "primary" : "default"} onClick={() => setShowHistory(!showHistory)}><span className="ui-hide-sm">History</span></Button>
           <Button size="sm" icon="github" onClick={() => setShowGithubModal(true)}><span className="ui-hide-sm">Push</span></Button>
+          <CommentColorPicker color={commentColor} onChange={changeCommentColor} />
           <ThemeToggle />
           <Button size="sm" variant="danger" icon="logout" onClick={leaveRoom}><span className="ui-hide-sm">Leave</span></Button>
         </div>
