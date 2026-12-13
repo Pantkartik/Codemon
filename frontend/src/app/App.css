@@ -181,3 +181,38 @@
 .ui-boundary h2 { margin: 0 0 var(--s-2); font-size: var(--text-lg); }
 .ui-boundary p { margin: 0 0 var(--s-3); color: var(--muted); font-size: var(--text-sm); }
 .ui-boundary-actions { display: flex; gap: var(--s-2); flex-wrap: wrap; }
+
+/* ---- Inline comments (see features/comments). --cc is the author's chosen colour, set per comment id.
+   The colour is only ever a border and a light tint behind normal theme text, so contrast holds for any hue
+   in both themes (checked in comments.test.js; keep 22% in sync with that test). ---- */
+.cmt-label, .cmt-card, .cmt-composer { --cc: #e0af68; --cmt-tint: color-mix(in srgb, var(--cc) 22%, var(--surface)); }
+.cmt-label { margin-left: 8px; padding: 0 6px; border: 1px solid var(--cc); border-radius: 4px; background: var(--cmt-tint); color: var(--text); font: 600 11px/16px 'Plus Jakarta Sans', sans-serif; cursor: pointer; white-space: nowrap; }
+.cmt-label:hover { background: color-mix(in srgb, var(--cc) 38%, var(--surface)); }
+.cmt-card, .cmt-composer { box-sizing: border-box; width: min(360px, 90%); padding: 8px 10px; border: 1px solid var(--cc); border-left-width: 4px; border-radius: 6px; background: var(--cmt-tint); color: var(--text); font: 400 12px/1.45 'Plus Jakarta Sans', sans-serif; box-shadow: var(--shadow-lg); }
+.cmt-composer { margin: 4px 0 0 56px; }
+.cmt-card { z-index: 50; }
+.cmt-head { display: flex; align-items: baseline; gap: 4px; margin-bottom: 4px; }
+.cmt-author { font-weight: 700; }
+.cmt-muted { color: var(--muted); }
+.cmt-when { margin-left: auto; font-size: 11px; }
+.cmt-x { margin-left: 6px; border: 0; background: transparent; color: var(--muted); font-size: 16px; line-height: 1; cursor: pointer; }
+.cmt-x:hover { color: var(--text); }
+.cmt-text { margin: 0 0 6px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow-y: auto; }
+.cmt-input { width: 100%; box-sizing: border-box; resize: none; padding: 6px 8px; border: 1px solid var(--line-strong); border-radius: 4px; background: var(--field, var(--surface)); color: var(--text); font: inherit; }
+.cmt-input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 0; }
+.cmt-error { min-height: 0; color: var(--danger); font-size: 11px; }
+.cmt-actions { display: flex; gap: 6px; margin-top: 6px; }
+.cmt-btn { padding: 2px 10px; border: 1px solid var(--line-strong); border-radius: 4px; background: var(--surface); color: var(--text); font: 600 11px/18px inherit; cursor: pointer; }
+.cmt-btn:hover { background: var(--raised); }
+.cmt-btn-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.cmt-btn-primary:hover { background: var(--accent); filter: brightness(1.1); }
+.cmt-btn-danger { color: var(--danger); }
+.cmt-picker { position: relative; }
+.cmt-swatch-dot { width: 10px; height: 10px; border-radius: 50%; border: 1px solid var(--line-strong); flex: none; }
+.cmt-picker-pop { position: absolute; right: 0; top: 100%; margin-top: 6px; z-index: 60; width: 240px; padding: var(--s-3); }
+.cmt-picker-hint { margin: 0 0 var(--s-2); font-size: var(--text-xs); color: var(--muted); }
+.cmt-swatches { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; }
+.cmt-swatch { aspect-ratio: 1; border-radius: 50%; border: 2px solid transparent; cursor: pointer; padding: 0; }
+.cmt-swatch[aria-pressed="true"] { border-color: var(--text); }
+.cmt-swatch:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.cmt-custom { display: flex; align-items: center; justify-content: space-between; margin-top: var(--s-3); font-size: var(--text-xs); color: var(--muted); }

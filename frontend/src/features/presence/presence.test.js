@@ -85,3 +85,45 @@ test("accounts differing only by case are different people", () => {
   const css = remoteCursorCss(peers([2, { user: { name: "Bob" }, activity: "moving" }]), 1, "bob");
   assert.ok(css.includes('content:"Bob"'));
 });
+
+import { blameFlagText } from "./blameFlag.js";
+
+test("the inline blame note never names the viewer, only other people", () => {
+  const mine = { author: "kartik", timestamp: Date.now() };
+  const theirs = { author: "ana", timestamp: Date.now() };
+  assert.equal(blameFlagText(mine, "kartik"), null);
+  assert.ok(blameFlagText(theirs, "kartik").includes("ana"));
+  assert.equal(blameFlagText(null, "kartik"), null);
+  // Names are case-sensitive accounts: "Kartik" is somebody else.
+  assert.ok(blameFlagText({ author: "Kartik", timestamp: 0 }, "kartik").includes("Kartik"));
+});
+
+import * as Y from "yjs";
+import { Awareness, encodeAwarenessUpdate, applyAwarenessUpdate } from "y-protocols/awareness";
+import { SocketIOProvider } from "y-socket.io";
+import { guardAwarenessRelay } from "./relayGuard.js";
+
+test("provider forwards only this client's own awareness, never what it heard from others", () => {
+  const doc = new Y.Doc();
+  const provider = new SocketIOProvider("http://localhost:1", "y-test", doc, { autoConnect: false, disableBc: true });
+  const sent = [];
+  provider.socket.emit = (event, payload) => { sent.push([event, payload]); return provider.socket; };
+  provider.socket.close?.();
+
+  // Control: without the guard the provider echoes a peer's state back out.
+  const peer = new Awareness(new Y.Doc());
+  peer.setLocalState({ user: { name: "bob" } });
+  const heard = encodeAwarenessUpdate(peer, [peer.clientID]);
+  applyAwarenessUpdate(provider.awareness, heard, provider);
+  assert.equal(sent.filter(([e]) => e === "awareness-update").length, 1, "stock provider relays remote awareness");
+
+  sent.length = 0;
+  guardAwarenessRelay(provider);
+  peer.setLocalStateField("activity", "typing");
+  applyAwarenessUpdate(provider.awareness, encodeAwarenessUpdate(peer, [peer.clientID]), provider);
+  assert.equal(sent.length, 0, "remote awareness is not echoed");
+
+  provider.awareness.setLocalStateField("user", { name: "me" });
+  assert.equal(sent.filter(([e]) => e === "awareness-update").length, 1, "own changes still go out");
+  provider.destroy(); peer.destroy();
+});

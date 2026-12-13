@@ -302,3 +302,11 @@ Required environment variables: `DATABASE_URL`, `JWT_SECRET` (32+ characters). R
 - The JSON body limit is 100 KB everywhere except `/api/github` (50 MB), which now requires a signed-in session before the body is read (previously an anonymous caller could make the server buffer 50 MB).
 - Document authorization previously trusted a client-supplied room id; it now checks the namespace being joined.
 - The GitHub push endpoint takes a personal access token in the request body. Treat it as sensitive and do not log it.
+
+## Inline code comments
+
+Typing `@comment` at the start of a word in the editor removes the trigger and opens a small box under that line. Saving collapses it into a clickable label (`💬 name`) at the end of the line; clicking it shows the comment, and its author can edit or delete it. Comments live in the room document (`comments` map, text anchored with a Yjs relative position), so they sync in realtime, survive reloads through the existing room persistence, follow the code as it moves, move with a renamed file and go away with a deleted file. Each person picks their comment colour from the **Comments** button in the room header; it is stored in this browser (`localStorage`, per username) and applied to that person's existing comments in the document. The colour is only a border and a light tint behind normal theme text, so contrast holds for any colour in both themes. Code: `frontend/src/features/comments`. Limits: 500 characters, and "only the author edits or deletes" is a UI rule (the author name is client-supplied, like blame and history), not a server-enforced permission.
+
+## Presence labels
+
+Carets are labelled with the server-stamped username. The stock `y-socket.io` provider echoes every awareness update it *receives* back to the server, which let the server stamp the echoing client's name onto someone else's caret; `relayGuard.js` stops the echo on the client and `enforceAwarenessIdentity` now remembers which socket introduced each client id and keeps that socket's name.
