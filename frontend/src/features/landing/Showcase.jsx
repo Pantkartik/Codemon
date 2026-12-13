@@ -40,6 +40,10 @@ function EditorPanel() {
 function ProjectsPanel() {
   const rows = [["Atlas", "Beta release", 72, "Lead"], ["Orbit", "API contract", 40, "Contributor"], ["Lumen", "Usability tests", 90, "Tester"]];
   return (
+    <div className="lp-w-stack">
+      <dl className="lp-w-stats">
+        {[["3", "Projects"], ["12", "Teammates"], ["68%", "Avg. progress"]].map(([v, l]) => (<div key={l}><dd>{v}</dd><dt>{l}</dt></div>))}
+      </dl>
     <ul className="lp-w-list">
       {rows.map(([n, m, p, role]) => (
         <li key={n}>
@@ -49,6 +53,7 @@ function ProjectsPanel() {
         </li>
       ))}
     </ul>
+    </div>
   );
 }
 
@@ -57,7 +62,7 @@ function BugsPanel() {
   return (
     <ul className="lp-w-list">
       {rows.map(([t, s, tone]) => (
-        <li key={t}><div><strong>{t}</strong><span>Filed by a tester</span></div><span className={`lp-pill ${tone}`}>{s}</span></li>
+        <li key={t}><div><strong>{t}</strong><span>Filed by a tester · 2 comments</span></div><span className={`lp-pill ${tone}`}>{s}</span></li>
       ))}
     </ul>
   );
@@ -97,6 +102,7 @@ export default function Showcase() {
             <span className="lp-chip live"><i /> 3 online</span>
           </div>
           <div className="lp-window-body" role="tabpanel" key={TABS[tab].id}><Panel /></div>
+          <div className="lp-window-foot" aria-hidden="true"><span><i /> Synced</span><span>Sample data</span><span className="lp-foot-av">{["asha", "rohan", "meera"].map((w) => <i key={w} style={{ background: colorFor(w) }} />)}</span></div>
         </div>
       </div>
     </div>
