@@ -8,7 +8,7 @@ import { authRules, validateAll } from "../../ui/validate";
  */
 export default function AuthScreen({
   mode, onModeChange, step, identifier, onIdentifier, email, onEmail, password, onPassword,
-  otp, onOtp, pendingEmail, error, message, busy, onSubmit, onVerify, onResend, onBack,
+  otp, onOtp, pendingEmail, error, message, busy, onSubmit, onVerify, onResend, onBack, onHome,
 }) {
   const [touched, setTouched] = useState({});
   const [submitted, setSubmitted] = useState(false);
@@ -33,6 +33,7 @@ export default function AuthScreen({
 
   return (
     <main className="ui-page">
+      {onHome && <div style={{ position: "absolute", top: 12, left: 12 }}><Button variant="ghost" size="sm" icon="arrow-left" onClick={onHome}>Home</Button></div>}
       <div style={{ position: "absolute", top: 12, right: 12 }}><ThemeToggle /></div>
       <div className="ui-auth">
         <div className="ui-card ui-auth-card ui-enter" ref={cardRef}>
