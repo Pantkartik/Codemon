@@ -6,7 +6,7 @@ import HeroCards from "./HeroCards";
 import Mark from "./Mark";
 import Scene from "./Scene";
 import { enterProgress } from "./motion";
-import { useInView, useScrollVar, useScrolled } from "./hooks";
+import { smoothScrollTo, useInView, useScrollVar, useScrolled } from "./hooks";
 import "./landing.css";
 
 // The sticky product window is the heaviest part of the page; it only loads when its section nears the viewport.
@@ -25,12 +25,12 @@ const NODES = [
 
 const FEATURES = [
   { icon: "users", title: "Edit together, live", body: "A shared Monaco editor on a Yjs document. Concurrent edits merge, and every collaborator keeps a colour and a caret label.", span: "wide", visual: "carets" },
-  { icon: "building", title: "Roles you can reason about", body: "Owner, admin and member, with one permission table. You can only act on someone of lower rank." },
+  { icon: "building", title: "Roles you can reason about", body: "Owner, admin and member, with one permission table. You can only act on someone of lower rank.", visual: "roles" },
   { icon: "folder", title: "Projects, teams, milestones", body: "Assign teams to projects, give project roles, and watch checklist progress computed from the tasks, not typed in.", visual: "bars" },
   { icon: "alert", title: "A bug workflow with owners", body: "Testers file, people discuss with @mentions, a resolver asks to close, and a lead approves.", span: "wide", visual: "steps" },
-  { icon: "history", title: "A timeline of what changed", body: "Filter a project's history by who, what and when, alongside the milestone schedule." },
-  { icon: "lock", title: "Invite by link or code", body: "Expiring, use-limited invite links, or an organization code that admins can rotate." },
-  { icon: "comment", title: "Notifications that find you", body: "@mentions and in-app notifications bring the right person to the right bug." },
+  { icon: "history", title: "A timeline of what changed", body: "Filter a project's history by who, what and when, alongside the milestone schedule.", visual: "timeline" },
+  { icon: "lock", title: "Invite by link or code", body: "Expiring, use-limited invite links, or an organization code that admins can rotate.", visual: "invite" },
+  { icon: "comment", title: "Notifications that find you", body: "@mentions and in-app notifications bring the right person to the right bug.", visual: "notify" },
 ];
 
 const SECURITY = [
@@ -46,17 +46,19 @@ function Reveal({ as = "div", delay = 0, className = "", children, ...rest }) {
   return <Tag ref={ref} className={`lp-reveal ${className}`} style={{ "--delay": `${delay}ms` }} {...rest}>{children}</Tag>;
 }
 
+const go = (id) => (e) => { if (smoothScrollTo(id)) e.preventDefault(); };
+
 function Nav({ onSignIn, onGetStarted }) {
   const scrolled = useScrolled(40);
   return (
     <header className="lp-nav" data-scrolled={scrolled || undefined}>
       <div className="lp-nav-inner">
-        <a className="ui-brand" href="#top" aria-label="Codemon home"><Mark /> codemon</a>
+        <a className="ui-brand" href="#top" aria-label="Codemon home" onClick={go("top")}><Mark /> codemon</a>
         <nav aria-label="Sections" className="lp-nav-links">
-          <a href="#collaboration">Collaboration</a>
-          <a href="#features">Features</a>
-          <a href="#workspace">Workspace</a>
-          <a href="#security">Security</a>
+          <a href="#collaboration" onClick={go("collaboration")}>Collaboration</a>
+          <a href="#features" onClick={go("features")}>Features</a>
+          <a href="#workspace" onClick={go("workspace")}>Workspace</a>
+          <a href="#security" onClick={go("security")}>Security</a>
         </nav>
         <div className="lp-nav-actions">
           <ThemeToggle />
@@ -141,10 +143,35 @@ function FeatureVisual({ kind }) {
     );
   }
   if (kind === "bars") {
-    return <div className="lp-bar big" aria-hidden="true"><i /></div>;
+    return (
+      <div className="lp-mini" aria-hidden="true">
+        <div className="lp-mini-row"><span>Beta release</span><b>72%</b></div>
+        <div className="lp-bar big"><i /></div>
+      </div>
+    );
   }
   if (kind === "steps") {
-    return <div className="lp-steps" aria-hidden="true"><span data-done>Open</span><span data-done>Review</span><span data-now>Closed</span></div>;
+    return <div className="lp-steps" aria-hidden="true"><span data-done>Open</span><span data-done>In progress</span><span data-now>In review</span><span>Closed</span></div>;
+  }
+  if (kind === "roles") {
+    return (
+      <ul className="lp-mini lp-roles" aria-hidden="true">
+        {[["Owner", 3], ["Admin", 2], ["Member", 1]].map(([n, r]) => (<li key={n}><span>{n}</span><i style={{ "--r": r }} /></li>))}
+      </ul>
+    );
+  }
+  if (kind === "timeline") {
+    return (
+      <ol className="lp-mini lp-mini-tl" aria-hidden="true">
+        {["asha", "rohan", "meera"].map((w) => (<li key={w}><i style={{ background: colorFor(w) }} /><span /></li>))}
+      </ol>
+    );
+  }
+  if (kind === "invite") {
+    return <div className="lp-mini lp-code-chip" aria-hidden="true"><code>ATLAS-7K2Q</code><span>Rotate</span></div>;
+  }
+  if (kind === "notify") {
+    return <div className="lp-mini lp-mention" aria-hidden="true"><span style={{ "--c": colorFor("asha") }}>@asha</span> can you check the refresh path?</div>;
   }
   return null;
 }
@@ -216,7 +243,7 @@ function Security() {
 function Closing({ onGetStarted, onSignIn }) {
   return (
     <section className="lp-closing" aria-labelledby="lp-close-title">
-      <Scene variant="lake" />
+      <Scene variant="closing" />
       <div className="lp-closing-copy">
         <Reveal as="h2" id="lp-close-title">Bring your team into the same file</Reveal>
         <Reveal as="p" delay={80}>Create an account, make an organization, and share the invite link.</Reveal>
@@ -230,10 +257,9 @@ function Closing({ onGetStarted, onSignIn }) {
 }
 
 export default function Landing({ onSignIn, onGetStarted }) {
-  useEffect(() => { document.documentElement.classList.add("lp-smooth"); return () => document.documentElement.classList.remove("lp-smooth"); }, []);
   return (
     <div className="lp">
-      <a className="lp-skip" href="#features">Skip to content</a>
+      <a className="lp-skip" href="#features" onClick={go("features")}>Skip to content</a>
       <Nav onSignIn={onSignIn} onGetStarted={onGetStarted} />
       <main>
         <Hero onGetStarted={onGetStarted} onSignIn={onSignIn} />

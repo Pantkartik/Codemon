@@ -1,35 +1,106 @@
+import { useId } from "react";
+import { crestPath, fillPath, ridgePoints, stars, treeLine } from "./geometry";
+import { useScrollVar } from "./hooks";
+
 /**
- * Original illustrated landscape: a sky, a sun (or moon in dark), four ridgelines and a few birds, all inline SVG
- * and coloured from --lp-* variables, so it follows the theme and costs no image request.
- * `data-layer` values are used by the hero for parallax; the SVG has a fixed viewBox so nothing shifts as it loads.
+ * Original vector landscape. Four ridgelines are generated from seeded fractal noise (so mountains are craggy and hills are
+ * soft, never repeating shapes), each with a vertical colour gradient, an atmospheric haze band, a lit crest edge, and conifers
+ * on the near layers. Everything is SVG so it stays crisp at any pixel density; colour comes from --lp-* variables so the same
+ * geometry reads as dusk with a moon in dark and a bright valley in light. Layers drift at different rates (--s) for depth.
  */
-export default function Scene({ variant = "hero" }) {
-  const water = variant === "lake";
+const SCENES = {
+  hero: {
+    layers: [
+      { key: "r1", ridge: { seed: 11, base: 560, amp: 190, cell: 230, octaves: 6, gain: 0.55, ridged: true }, k: 110 },
+      { key: "r2", ridge: { seed: 23, base: 620, amp: 95, cell: 300, octaves: 5, gain: 0.5 }, k: 70, mist: true },
+      { key: "r3", ridge: { seed: 37, base: 700, amp: 80, cell: 280, octaves: 5, gain: 0.5 }, k: 38, trees: { seed: 5, count: 70, minH: 22, maxH: 46 }, mist: true },
+      { key: "r4", ridge: { seed: 51, base: 800, amp: 70, cell: 320, octaves: 4, gain: 0.5 }, k: 0, trees: { seed: 9, count: 34, minH: 48, maxH: 96 } },
+    ],
+  },
+  lake: {
+    layers: [
+      { key: "r1", ridge: { seed: 61, base: 475, amp: 200, cell: 240, octaves: 6, gain: 0.55, ridged: true }, k: 90 },
+      { key: "r2", ridge: { seed: 73, base: 560, amp: 110, cell: 300, octaves: 5, gain: 0.5, ridged: true }, k: 55, mist: true },
+      { key: "r3", ridge: { seed: 87, base: 650, amp: 60, cell: 260, octaves: 5, gain: 0.5 }, k: 28, trees: { seed: 3, count: 60, minH: 20, maxH: 40 }, mist: true },
+      { key: "water", water: true, k: 0 },
+    ],
+  },
+};
+
+const GEOM = Object.fromEntries(Object.entries(SCENES).map(([name, def]) => [name, def.layers.map((l) => {
+  if (l.water) return l;
+  const pts = ridgePoints(l.ridge);
+  return { ...l, fill: fillPath(pts), crest: crestPath(pts), trees: l.trees ? treeLine({ points: pts, ...l.trees }) : null, top: Math.min(...pts.map((p) => p[1])) };
+})]));
+const STARS = stars(7, 110, 1600, 380);
+const BIRDS = [[150, 200, 1.05, 0], [215, 168, 0.8, 0.5], [275, 214, 0.7, 1.1], [1335, 190, 1, 0.3], [1405, 150, 0.75, 0.9], [1470, 205, 0.85, 1.4]];
+const GLINTS = Array.from({ length: 16 }, (_, i) => [160 + ((i * 97) % 1280), 735 + ((i * 41) % 110), 30 + ((i * 53) % 70), (i % 5) * 0.7]);
+
+// Parallax value written to --s: hero layers lag as the hero scrolls away (0..1); other scenes centre on the viewport (-1..1).
+const measure = (variant) => (variant === "hero"
+  ? (r, vh) => Math.min(1, Math.max(0, -r.top / vh))
+  : (r, vh) => Math.min(1, Math.max(-1, (r.top + r.height / 2 - vh / 2) / (vh / 2 + r.height / 2))));
+
+export default function Scene({ variant = "hero", birds = variant === "hero" }) {
+  const uid = useId().replace(/:/g, "");
+  const ref = useScrollVar(measure(variant), { name: "--s", rest: 0 });
+  const geo = GEOM[variant === "hero" ? "hero" : "lake"];
   return (
-    <div className="lp-scene" data-variant={variant} aria-hidden="true">
+    <div className="lp-scene" data-variant={variant} ref={ref} aria-hidden="true">
       <div className="lp-sky" />
-      <div className="lp-sun" data-layer="sun" />
-      <svg className="lp-ridges" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMax slice" focusable="false">
-        <g data-layer="far">
-          <path className="lp-ridge r1" d="M0 470 C120 430 200 380 320 400 C430 418 480 340 600 330 C720 320 760 400 880 410 C1000 420 1080 340 1200 350 C1320 360 1440 430 1600 400 L1600 900 L0 900Z" />
-        </g>
-        <g data-layer="mid">
-          <path className="lp-ridge r2" d="M0 560 C140 500 230 470 360 500 C500 535 560 470 700 460 C840 450 900 540 1040 540 C1180 540 1260 470 1400 480 C1500 487 1560 520 1600 530 L1600 900 L0 900Z" />
-        </g>
-        <g data-layer="near">
-          <path className="lp-ridge r3" d="M0 640 C100 600 180 560 300 590 C420 620 470 690 600 700 C740 711 800 640 940 630 C1080 620 1150 560 1280 575 C1400 589 1500 650 1600 640 L1600 900 L0 900Z" />
-        </g>
-        <g data-layer="front">
-          {water
-            ? <path className="lp-water" d="M0 760 C300 740 600 770 900 750 C1200 735 1400 765 1600 750 L1600 900 L0 900Z" />
-            : <path className="lp-ridge r4" d="M0 760 C140 720 260 700 400 730 C560 764 640 810 800 810 C960 810 1060 750 1200 730 C1340 710 1480 740 1600 780 L1600 900 L0 900Z" />}
-        </g>
+      <svg className="lp-stars" viewBox="0 0 1600 420" preserveAspectRatio="xMidYMin slice" focusable="false">
+        {STARS.map(([x, y, r, d], i) => <circle key={i} cx={x} cy={y} r={r} style={{ "--d": `${d}s` }} />)}
       </svg>
-      <svg className="lp-birds" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMin slice" focusable="false">
-        {[[260, 150, 1], [330, 120, 0.8], [420, 190, 0.7], [1180, 140, 0.9], [1260, 170, 0.7], [1340, 120, 1]].map(([x, y, s], i) => (
-          <path key={i} className="lp-bird" style={{ "--d": `${i * 0.7}s` }} d={`M${x} ${y} q${8 * s} ${-9 * s} ${16 * s} 0 q${8 * s} ${-9 * s} ${16 * s} 0`} />
+      <div className="lp-sun" />
+      <svg className="lp-ridges" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMax slice" shapeRendering="geometricPrecision" focusable="false">
+        <defs>
+          {geo.map((l) => !l.water && (
+            <linearGradient key={l.key} id={`${uid}-${l.key}`} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" style={{ stopColor: `var(--lp-${l.key}-a)` }} />
+              <stop offset="1" style={{ stopColor: `var(--lp-${l.key}-b)` }} />
+            </linearGradient>
+          ))}
+          <linearGradient id={`${uid}-haze`} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stopColor="var(--lp-haze)" stopOpacity="0" />
+            <stop offset="0.55" stopColor="var(--lp-haze)" stopOpacity="0.5" />
+            <stop offset="1" stopColor="var(--lp-haze)" stopOpacity="0" />
+          </linearGradient>
+          <linearGradient id={`${uid}-water`} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" style={{ stopColor: "var(--lp-water-a)" }} />
+            <stop offset="1" style={{ stopColor: "var(--lp-water-b)" }} />
+          </linearGradient>
+        </defs>
+        {geo.map((l) => (
+          <g key={l.key} className="lp-layer" style={{ "--k": `${l.k}px` }}>
+            {l.water ? (
+              <>
+                <rect x="-20" y="715" width="1640" height="260" fill={`url(#${uid}-water)`} />
+                <g className="lp-glints">
+                  {GLINTS.map(([x, y, w, d], i) => <rect key={i} x={x} y={y} width={w} height="1.6" rx="0.8" style={{ "--d": `${d}s` }} />)}
+                </g>
+              </>
+            ) : (
+              <>
+                <path d={l.fill} fill={`url(#${uid}-${l.key})`} />
+                <path className="lp-crest" d={l.crest} />
+                {l.trees && <path className="lp-trees" d={l.trees} style={{ fill: `var(--lp-${l.key}-tree)` }} />}
+                {l.mist && <rect x="-20" y={l.top + 20} width="1640" height="260" fill={`url(#${uid}-haze)`} />}
+              </>
+            )}
+          </g>
         ))}
       </svg>
+      {birds && (
+        <svg className="lp-birds" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMin slice" focusable="false">
+          {BIRDS.map(([x, y, s, d], i) => (
+            <g key={i} transform={`translate(${x} ${y}) scale(${s})`}>
+              <path className="lp-bird" style={{ "--d": `${d}s`, "--n": i }} d="M0 0C5-7 10-7 12-1 14-7 19-7 24 0 19-3 15-2 12 2 9-2 5-3 0 0Z" />
+            </g>
+          ))}
+        </svg>
+      )}
+      <div className="lp-grain" />
+      
     </div>
   );
 }
